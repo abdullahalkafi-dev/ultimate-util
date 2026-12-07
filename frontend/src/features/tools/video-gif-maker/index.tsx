@@ -15,16 +15,17 @@ import {
   type HardwareProfile, type PerformanceMode,
 } from './hardware';
 import {
-  buildCanvasFilterString, COLOR_THEMES, computeCropRect, createInitialSegments, CROP_PRESETS,
-  DEFAULT_COLOR_GRADE, EMPTY_OVERLAY, hasActiveVideoEdits, keptDuration, keptSegments,
-  splitSegmentsAt, toggleSegmentKeep,
-  type ClipSegment, type ColorGrade, type CropPreset, type VideoOverlay,
+  applyEdgeInset, buildCanvasFilterString, clampNormalizedCrop, COLOR_THEMES, createInitialSegments,
+  CROP_PRESETS, DEFAULT_COLOR_GRADE, EMPTY_OVERLAY, FULL_CROP, hasActiveVideoEdits, keptDuration,
+  keptSegments, normalizedCropFromPreset, normalizedCropToPixelRect, splitSegmentsAt, toggleSegmentKeep,
+  type ClipSegment, type ColorGrade, type CropPreset, type NormalizedCrop, type VideoOverlay,
 } from './themes';
 import { clampRange, estimateOutputBytes, formatTimestamp, parseTimestamp } from './time';
 import { runWebCodecsExport, type ExportQualityTier } from './webcodecsEngine';
 import styles from './styles.module.css';
 
 type EditorTab = 'edit' | 'audio' | 'convert' | 'gif';
+type CropDragHandle = 'move' | 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
 
 interface SourceMedia {
   file: File;
@@ -161,8 +162,10 @@ export default function VideoGifMakerTool() {
   const [editMaxHeight, setEditMaxHeight] = useState<'original' | '1080' | '720' | '480'>('original');
   const [streamCopyTrim, setStreamCopyTrim] = useState(true);
   const [cropPreset, setCropPreset] = useState<CropPreset>('original');
-  const [cropPanX, setCropPanX] = useState(0);
-  const [cropPanY, setCropPanY] = useState(0);
+  const [normCrop, setNormCrop] = useState<NormalizedCrop>(FULL_CROP);
+  const [showCropHandles, setShowCropHandles] = useState(true);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
   const [grade, setGrade] = useState<ColorGrade>(DEFAULT_COLOR_GRADE);
   const [overlay, setOverlay] = useState<VideoOverlay>(EMPTY_OVERLAY);
 
@@ -191,6 +194,16 @@ export default function VideoGifMakerTool() {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const mediaStageRef = useRef<HTMLDivElement | null>(null);
+  const cropDragRef = useRef<{
+    handle: CropDragHandle;
+    startX: number;
+    startY: number;
+    startCrop: NormalizedCrop;
+    stageW: number;
+    stageH: number;
+    lockedRatio: number | null;
+  } | null>(null);
   const cancelWebCodecsRef = useRef<(() => Promise<void>) | null>(null);
   const renderStartedAtRef = useRef<number | null>(null);
 
@@ -259,8 +272,9 @@ export default function VideoGifMakerTool() {
     }
 
     setCropPreset('original');
-    setCropPanX(0);
-    setCropPanY(0);
+    setNormCrop({ ...FULL_CROP });
+    setShowCropHandles(true);
+    setIsPlaying(false);
     setGrade(DEFAULT_COLOR_GRADE);
     setOverlay(EMPTY_OVERLAY);
     setDurationSec(0);
@@ -293,8 +307,8 @@ export default function VideoGifMakerTool() {
   };
 
   const cropRect = useMemo(
-    () => (cropPreset === 'original' ? null : computeCropRect(videoDims.w, videoDims.h, cropPreset, cropPanX, cropPanY)),
-    [cropPanX, cropPanY, cropPreset, videoDims.h, videoDims.w],
+    () => (cropPreset === 'original' ? null : normalizedCropToPixelRect(videoDims.w, videoDims.h, normCrop)),
+    [cropPreset, normCrop, videoDims.h, videoDims.w],
   );
 
   const mergedKept = useMemo(() => keptSegments(segments), [segments]);
@@ -308,12 +322,13 @@ export default function VideoGifMakerTool() {
     () =>
       hasActiveVideoEdits({
         cropPreset,
+        hasCrop: Boolean(cropRect),
         grade,
         overlay,
         segments,
         durationSec,
       }),
-    [cropPreset, durationSec, grade, overlay, segments],
+    [cropPreset, cropRect, durationSec, grade, overlay, segments],
   );
 
   const isStreamCopyActive =
@@ -351,15 +366,123 @@ export default function VideoGifMakerTool() {
 
   const previewFilterCss = useMemo(() => buildCanvasFilterString(grade), [grade]);
 
+  const cropModeActive = cropPreset !== 'original' && (tab === 'edit' || tab === 'gif');
+
   const cropBoxStyle = useMemo(() => {
-    if (!cropRect || videoDims.w <= 0 || videoDims.h <= 0) return null;
+    if (cropPreset === 'original') return null;
     return {
-      left: `${(cropRect.x / videoDims.w) * 100}%`,
-      top: `${(cropRect.y / videoDims.h) * 100}%`,
-      width: `${(cropRect.w / videoDims.w) * 100}%`,
-      height: `${(cropRect.h / videoDims.h) * 100}%`,
+      left: `${normCrop.x * 100}%`,
+      top: `${normCrop.y * 100}%`,
+      width: `${normCrop.w * 100}%`,
+      height: `${normCrop.h * 100}%`,
     };
-  }, [cropRect, videoDims.h, videoDims.w]);
+  }, [cropPreset, normCrop]);
+
+  const selectCropPreset = (preset: CropPreset) => {
+    setCropPreset(preset);
+    if (preset === 'original') {
+      setNormCrop({ ...FULL_CROP });
+      return;
+    }
+    setShowCropHandles(true);
+    if (preset === 'free') {
+      return;
+    }
+    setNormCrop(normalizedCropFromPreset(videoDims.w, videoDims.h, preset));
+  };
+
+  const updateEdgeCut = (edge: 'top' | 'bottom' | 'left' | 'right', pct: number) => {
+    if (cropPreset !== 'free') setCropPreset('free');
+    setShowCropHandles(true);
+    setNormCrop((prev) => applyEdgeInset(prev, edge, pct / 100));
+  };
+
+  const startCropDrag = (handle: CropDragHandle, e: React.PointerEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const stage = mediaStageRef.current;
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+
+    const lockedRatio =
+      ['nw', 'ne', 'sw', 'se'].includes(handle)
+        ? (CROP_PRESETS.find((p) => p.id === cropPreset)?.ratio ?? null)
+        : null;
+
+    if (['n', 's', 'e', 'w'].includes(handle) && cropPreset !== 'free') {
+      setCropPreset('free');
+    }
+
+    cropDragRef.current = {
+      handle,
+      startX: e.clientX,
+      startY: e.clientY,
+      startCrop: normCrop,
+      stageW: rect.width,
+      stageH: rect.height,
+      lockedRatio,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const moveCropDrag = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = cropDragRef.current;
+    if (!drag) return;
+    const dx = (e.clientX - drag.startX) / drag.stageW;
+    const dy = (e.clientY - drag.startY) / drag.stageH;
+    const sc = drag.startCrop;
+    const min = 0.05;
+
+    if (drag.handle === 'move') {
+      const nx = Math.max(0, Math.min(1 - sc.w, sc.x + dx));
+      const ny = Math.max(0, Math.min(1 - sc.h, sc.y + dy));
+      setNormCrop({ x: nx, y: ny, w: sc.w, h: sc.h });
+      return;
+    }
+
+    let left = sc.x;
+    let top = sc.y;
+    let right = sc.x + sc.w;
+    let bottom = sc.y + sc.h;
+
+    if (drag.handle.includes('w')) left = Math.max(0, Math.min(right - min, sc.x + dx));
+    if (drag.handle.includes('e')) right = Math.min(1, Math.max(left + min, right + dx));
+    if (drag.handle.includes('n')) top = Math.max(0, Math.min(bottom - min, sc.y + dy));
+    if (drag.handle.includes('s')) bottom = Math.min(1, Math.max(top + min, bottom + dy));
+
+    if (drag.lockedRatio && videoDims.w > 0 && videoDims.h > 0) {
+      let nw = right - left;
+      let nh = (nw * videoDims.w) / (drag.lockedRatio * videoDims.h);
+      if (drag.handle.includes('n')) {
+        top = bottom - nh;
+        if (top < 0) {
+          top = 0;
+          nh = bottom;
+          nw = (nh * videoDims.h * drag.lockedRatio) / videoDims.w;
+          if (drag.handle.includes('w')) left = right - nw;
+          else right = left + nw;
+        }
+      } else {
+        bottom = top + nh;
+        if (bottom > 1) {
+          bottom = 1;
+          nh = 1 - top;
+          nw = (nh * videoDims.h * drag.lockedRatio) / videoDims.w;
+          if (drag.handle.includes('w')) left = right - nw;
+          else right = left + nw;
+        }
+      }
+      if (left < 0) left = 0;
+      if (right > 1) right = 1;
+    }
+
+    setNormCrop(clampNormalizedCrop({ x: left, y: top, w: right - left, h: bottom - top }, min));
+  };
+
+  const endCropDrag = () => {
+    cropDragRef.current = null;
+  };
 
   const handleRun = async () => {
     if (!source) return;
@@ -519,6 +642,7 @@ export default function VideoGifMakerTool() {
           width: gifWidth,
           dither: gifDither,
           loop: gifLoop,
+          crop: cropRect,
         });
       }
 
@@ -559,6 +683,25 @@ export default function VideoGifMakerTool() {
     if (audioRef.current) audioRef.current.currentTime = sec;
     setCurrentSec(sec);
   };
+
+  const togglePlay = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) void v.play();
+    else v.pause();
+  };
+
+  const toggleMute = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.muted = !v.muted;
+    setIsMuted(v.muted);
+  };
+
+  const cutTopPct = Math.round(normCrop.y * 100);
+  const cutBottomPct = Math.round((1 - (normCrop.y + normCrop.h)) * 100);
+  const cutLeftPct = Math.round(normCrop.x * 100);
+  const cutRightPct = Math.round((1 - (normCrop.x + normCrop.w)) * 100);
 
   const liveEta = progress !== null ? computeLiveEta(progress, elapsedSec) : null;
   const activeOverlayPreview = (tab === 'edit' || tab === 'gif') && !source?.isAudioOnly;
@@ -658,13 +801,17 @@ export default function VideoGifMakerTool() {
                   onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
                 />
               ) : (
-                <div className={styles.mediaStage}>
+                <div ref={mediaStageRef} className={styles.mediaStage}>
                   <video
                     ref={videoRef}
                     src={source.url}
-                    controls
+                    controls={!(cropModeActive && showCropHandles)}
+                    playsInline
                     className={styles.mediaEl}
                     style={{ filter: previewFilterCss }}
+                    onPlay={() => setIsPlaying(true)}
+                    onPause={() => setIsPlaying(false)}
+                    onVolumeChange={(e) => setIsMuted(e.currentTarget.muted)}
                     onLoadedMetadata={(e) =>
                       syncLoadedMetadata(
                         e.currentTarget.duration,
@@ -682,16 +829,135 @@ export default function VideoGifMakerTool() {
                     }}
                     onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
                   />
-                  {cropBoxStyle && <div className={styles.cropGuide} style={cropBoxStyle} />}
+                  {cropBoxStyle && showCropHandles && !source.isAudioOnly && (
+                    <div className={styles.cropOverlay}>
+                      <div
+                        className={styles.cropBox}
+                        style={cropBoxStyle}
+                        onPointerDown={(e) => startCropDrag('move', e)}
+                        onPointerMove={moveCropDrag}
+                        onPointerUp={endCropDrag}
+                        onPointerCancel={endCropDrag}
+                      >
+                        <div className={styles.cropGrid} />
+                        {cropRect && (
+                          <span className={styles.cropBadge}>
+                            {cropRect.w} × {cropRect.h}
+                          </span>
+                        )}
+                        <div
+                          role="slider"
+                          tabIndex={-1}
+                          aria-label="Drag top edge to crop"
+                          className={`${styles.handleEdge} ${styles.handleN}`}
+                          onPointerDown={(e) => startCropDrag('n', e)}
+                          onPointerMove={moveCropDrag}
+                          onPointerUp={endCropDrag}
+                          onPointerCancel={endCropDrag}
+                        >
+                          <span className={styles.handleBarH} />
+                        </div>
+                        <div
+                          role="slider"
+                          tabIndex={-1}
+                          aria-label="Drag bottom edge to crop"
+                          className={`${styles.handleEdge} ${styles.handleS}`}
+                          onPointerDown={(e) => startCropDrag('s', e)}
+                          onPointerMove={moveCropDrag}
+                          onPointerUp={endCropDrag}
+                          onPointerCancel={endCropDrag}
+                        >
+                          <span className={styles.handleBarH} />
+                        </div>
+                        <div
+                          role="slider"
+                          tabIndex={-1}
+                          aria-label="Drag left edge to crop"
+                          className={`${styles.handleEdge} ${styles.handleW}`}
+                          onPointerDown={(e) => startCropDrag('w', e)}
+                          onPointerMove={moveCropDrag}
+                          onPointerUp={endCropDrag}
+                          onPointerCancel={endCropDrag}
+                        >
+                          <span className={styles.handleBarV} />
+                        </div>
+                        <div
+                          role="slider"
+                          tabIndex={-1}
+                          aria-label="Drag right edge to crop"
+                          className={`${styles.handleEdge} ${styles.handleE}`}
+                          onPointerDown={(e) => startCropDrag('e', e)}
+                          onPointerMove={moveCropDrag}
+                          onPointerUp={endCropDrag}
+                          onPointerCancel={endCropDrag}
+                        >
+                          <span className={styles.handleBarV} />
+                        </div>
+                        <div
+                          className={`${styles.handleCorner} ${styles.handleNW}`}
+                          onPointerDown={(e) => startCropDrag('nw', e)}
+                          onPointerMove={moveCropDrag}
+                          onPointerUp={endCropDrag}
+                          onPointerCancel={endCropDrag}
+                        />
+                        <div
+                          className={`${styles.handleCorner} ${styles.handleNE}`}
+                          onPointerDown={(e) => startCropDrag('ne', e)}
+                          onPointerMove={moveCropDrag}
+                          onPointerUp={endCropDrag}
+                          onPointerCancel={endCropDrag}
+                        />
+                        <div
+                          className={`${styles.handleCorner} ${styles.handleSW}`}
+                          onPointerDown={(e) => startCropDrag('sw', e)}
+                          onPointerMove={moveCropDrag}
+                          onPointerUp={endCropDrag}
+                          onPointerCancel={endCropDrag}
+                        />
+                        <div
+                          className={`${styles.handleCorner} ${styles.handleSE}`}
+                          onPointerDown={(e) => startCropDrag('se', e)}
+                          onPointerMove={moveCropDrag}
+                          onPointerUp={endCropDrag}
+                          onPointerCancel={endCropDrag}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {cropBoxStyle && !showCropHandles && <div className={styles.cropGuide} style={cropBoxStyle} />}
                   {activeOverlayPreview && overlay.topText.trim() && (
-                    <div className={styles.overlayTop}>
+                    <div
+                      className={styles.overlayTop}
+                      style={
+                        cropBoxStyle
+                          ? {
+                              top: `calc(${cropBoxStyle.top} + ${cropBoxStyle.height} * 0.05)`,
+                              left: `calc(${cropBoxStyle.left} + 8px)`,
+                              width: `calc(${cropBoxStyle.width} - 16px)`,
+                              right: 'auto',
+                            }
+                          : undefined
+                      }
+                    >
                       <span className={overlay.style === 'meme' ? styles.memeText : styles.cleanText}>
                         {overlay.topText}
                       </span>
                     </div>
                   )}
                   {activeOverlayPreview && overlay.bottomText.trim() && (
-                    <div className={styles.overlayBottom}>
+                    <div
+                      className={styles.overlayBottom}
+                      style={
+                        cropBoxStyle
+                          ? {
+                              bottom: `calc(100% - (${cropBoxStyle.top} + ${cropBoxStyle.height}) + ${cropBoxStyle.height} * 0.05)`,
+                              left: `calc(${cropBoxStyle.left} + 8px)`,
+                              width: `calc(${cropBoxStyle.width} - 16px)`,
+                              right: 'auto',
+                            }
+                          : undefined
+                      }
+                    >
                       <span className={overlay.style === 'meme' ? styles.memeText : styles.cleanText}>
                         {overlay.bottomText}
                       </span>
@@ -703,6 +969,30 @@ export default function VideoGifMakerTool() {
                 </div>
               )}
             </div>
+
+            {!source.isAudioOnly && durationSec > 0 && (
+              <div className={styles.transportBar}>
+                <button type="button" className="btn sm" onClick={togglePlay}>
+                  {isPlaying ? 'Pause' : 'Play'}
+                </button>
+                <input
+                  type="range"
+                  aria-label="Seek video timeline"
+                  className={styles.transportRange}
+                  min={0}
+                  max={Number(durationSec.toFixed(2))}
+                  step={0.05}
+                  value={Math.min(currentSec, durationSec)}
+                  onChange={(e) => seekMedia(Number(e.target.value))}
+                />
+                <span className="muted tabular" style={{ fontSize: 12 }}>
+                  {formatTimestamp(currentSec)} / {formatTimestamp(durationSec)}
+                </span>
+                <button type="button" className="btn sm" onClick={toggleMute}>
+                  {isMuted ? 'Unmute' : 'Mute'}
+                </button>
+              </div>
+            )}
 
             <div className={styles.trimmer}>
               <div className="row wrap" style={{ justifyContent: 'space-between' }}>
@@ -933,24 +1223,50 @@ export default function VideoGifMakerTool() {
 
                 <hr className="divider" />
 
-                <div className="panel-title">Crop &amp; aspect</div>
+                <div className="panel-title">Crop &amp; frame</div>
                 <div className={styles.chipRow}>
                   {CROP_PRESETS.map((p) => (
                     <button
                       key={p.id}
                       type="button"
                       className={`btn sm ${cropPreset === p.id ? 'primary' : ''}`}
-                      onClick={() => setCropPreset(p.id)}
+                      onClick={() => selectCropPreset(p.id)}
                     >
                       {p.label}
                     </button>
                   ))}
                 </div>
                 {cropPreset !== 'original' && (
-                  <>
-                    <SliderField label="Horizontal position" min={-100} max={100} value={Math.round(cropPanX * 100)} onChange={(v) => setCropPanX(v / 100)} unit="%" />
-                    <SliderField label="Vertical position" min={-100} max={100} value={Math.round(cropPanY * 100)} onChange={(v) => setCropPanY(v / 100)} unit="%" />
-                  </>
+                  <div className="stack" style={{ gap: 8 }}>
+                    <div className={styles.cropReadoutRow}>
+                      <span className="tabular">
+                        Output: <b>{cropRect ? `${cropRect.w} × ${cropRect.h}` : `${videoDims.w} × ${videoDims.h}`} px</b>
+                      </span>
+                      <div className="row" style={{ gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn sm"
+                          onClick={() => setShowCropHandles((v) => !v)}
+                        >
+                          {showCropHandles ? 'Hide handles' : 'Show handles'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn sm"
+                          onClick={() => selectCropPreset('original')}
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </div>
+                    <SliderField label="Cut bottom strip" min={0} max={75} value={cutBottomPct} onChange={(v) => updateEdgeCut('bottom', v)} unit="%" />
+                    <SliderField label="Cut top strip" min={0} max={75} value={cutTopPct} onChange={(v) => updateEdgeCut('top', v)} unit="%" />
+                    <SliderField label="Cut left edge" min={0} max={75} value={cutLeftPct} onChange={(v) => updateEdgeCut('left', v)} unit="%" />
+                    <SliderField label="Cut right edge" min={0} max={75} value={cutRightPct} onChange={(v) => updateEdgeCut('right', v)} unit="%" />
+                    <span className="hint">
+                      Drag any edge or corner directly on the video preview, or use the sliders above to cut off a bottom/top/side strip.
+                    </span>
+                  </div>
                 )}
 
                 <hr className="divider" />

@@ -86,12 +86,14 @@ export function buildGifArgs(opts: {
   width: number;
   dither: GifDither;
   loop: number;
+  crop?: CropRect | null;
 }): string[] {
   const fps = Math.max(1, Math.min(30, Math.round(opts.fps)));
   const width = Math.max(120, Math.min(1280, Math.round(opts.width)));
   const paletteUse =
     opts.dither === 'none' ? 'paletteuse=dither=none' : `paletteuse=dither=${opts.dither}`;
-  const filterGraph = `[0:v]fps=${fps},scale=${width}:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]${paletteUse}`;
+  const cropPrefix = opts.crop ? `crop=${opts.crop.w}:${opts.crop.h}:${opts.crop.x}:${opts.crop.y},` : '';
+  const filterGraph = `[0:v]${cropPrefix}fps=${fps},scale=${width}:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]${paletteUse}`;
   return [
     '-ss',
     opts.startSec.toFixed(3),

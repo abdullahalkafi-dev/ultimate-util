@@ -33,10 +33,11 @@ export const COLOR_THEMES: { id: ColorThemeId; label: string; grade: ColorGrade 
   { id: 'noir', label: 'Noir B&W', grade: { themeId: 'noir', brightness: 2, contrast: 28, saturation: -100, warmth: 0 } },
 ];
 
-export type CropPreset = 'original' | '16:9' | '9:16' | '1:1' | '4:5';
+export type CropPreset = 'original' | 'free' | '16:9' | '9:16' | '1:1' | '4:5';
 
 export const CROP_PRESETS: { id: CropPreset; label: string; ratio: number | null }[] = [
-  { id: 'original', label: 'Original', ratio: null },
+  { id: 'original', label: 'Original (Full)', ratio: null },
+  { id: 'free', label: 'Free Crop', ratio: null },
   { id: '16:9', label: '16:9 YouTube', ratio: 16 / 9 },
   { id: '9:16', label: '9:16 Shorts / Reels', ratio: 9 / 16 },
   { id: '1:1', label: '1:1 Square', ratio: 1 },
@@ -48,6 +49,100 @@ export interface CropRect {
   y: number;
   w: number;
   h: number;
+}
+
+export interface NormalizedCrop {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export const FULL_CROP: NormalizedCrop = { x: 0, y: 0, w: 1, h: 1 };
+
+export function isFullCrop(norm: NormalizedCrop): boolean {
+  return norm.x <= 0.001 && norm.y <= 0.001 && norm.w >= 0.999 && norm.h >= 0.999;
+}
+
+export function clampNormalizedCrop(crop: NormalizedCrop, minSize = 0.05): NormalizedCrop {
+  const m = Math.max(0.01, Math.min(0.5, minSize));
+  const x = Math.max(0, Math.min(1 - m, crop.x));
+  const y = Math.max(0, Math.min(1 - m, crop.y));
+  const w = Math.max(m, Math.min(1 - x, crop.w));
+  const h = Math.max(m, Math.min(1 - y, crop.h));
+  return { x, y, w, h };
+}
+
+export function normalizedCropFromPreset(srcW: number, srcH: number, preset: CropPreset): NormalizedCrop {
+  const ratio = CROP_PRESETS.find((p) => p.id === preset)?.ratio ?? null;
+  if (!ratio || srcW <= 0 || srcH <= 0) return { ...FULL_CROP };
+
+  let nw = 1;
+  let nh = (srcW / ratio) / srcH;
+  if (nh > 1) {
+    nh = 1;
+    nw = (srcH * ratio) / srcW;
+  }
+  return clampNormalizedCrop({
+    x: (1 - nw) / 2,
+    y: (1 - nh) / 2,
+    w: nw,
+    h: nh,
+  });
+}
+
+export function normalizedCropToPixelRect(
+  srcW: number,
+  srcH: number,
+  norm: NormalizedCrop,
+): CropRect | null {
+  if (isFullCrop(norm)) return null;
+  const sw = even(Math.max(2, srcW));
+  const sh = even(Math.max(2, srcH));
+  const c = clampNormalizedCrop(norm);
+
+  let x = Math.round(c.x * sw) & ~1;
+  let y = Math.round(c.y * sh) & ~1;
+  let w = even(Math.round(c.w * sw), 2);
+  let h = even(Math.round(c.h * sh), 2);
+
+  x = Math.max(0, Math.min(sw - 2, x));
+  y = Math.max(0, Math.min(sh - 2, y));
+  if (x + w > sw) w = even(sw - x, 2);
+  if (y + h > sh) h = even(sh - y, 2);
+
+  if (x === 0 && y === 0 && w >= sw && h >= sh) return null;
+  return { x, y, w, h };
+}
+
+export function applyEdgeInset(
+  norm: NormalizedCrop,
+  edge: 'top' | 'bottom' | 'left' | 'right',
+  insetRatio: number,
+  minSize = 0.05,
+): NormalizedCrop {
+  const inset = Math.max(0, Math.min(1 - minSize, insetRatio));
+  const right = norm.x + norm.w;
+  const bottom = norm.y + norm.h;
+
+  switch (edge) {
+    case 'left': {
+      const nextX = Math.min(inset, right - minSize);
+      return clampNormalizedCrop({ x: nextX, y: norm.y, w: right - nextX, h: norm.h }, minSize);
+    }
+    case 'right': {
+      const nextRight = Math.max(norm.x + minSize, 1 - inset);
+      return clampNormalizedCrop({ x: norm.x, y: norm.y, w: nextRight - norm.x, h: norm.h }, minSize);
+    }
+    case 'top': {
+      const nextY = Math.min(inset, bottom - minSize);
+      return clampNormalizedCrop({ x: norm.x, y: nextY, w: norm.w, h: bottom - nextY }, minSize);
+    }
+    case 'bottom': {
+      const nextBottom = Math.max(norm.y + minSize, 1 - inset);
+      return clampNormalizedCrop({ x: norm.x, y: norm.y, w: norm.w, h: nextBottom - norm.y }, minSize);
+    }
+  }
 }
 
 const even = (n: number, min = 2) => Math.max(min, Math.floor(n) & ~1);
@@ -171,7 +266,8 @@ export function hasVideoOverlay(o: VideoOverlay): boolean {
 }
 
 export function hasActiveVideoEdits(opts: {
-  cropPreset: CropPreset;
+  cropPreset?: CropPreset;
+  hasCrop?: boolean;
   grade: ColorGrade;
   overlay: VideoOverlay;
   segments: ClipSegment[];
@@ -179,8 +275,10 @@ export function hasActiveVideoEdits(opts: {
 }): boolean {
   const merged = keptSegments(opts.segments);
   const multiCut = merged.length > 1;
+  const cropActive =
+    opts.hasCrop !== undefined ? opts.hasCrop : opts.cropPreset !== undefined && opts.cropPreset !== 'original';
   return (
-    opts.cropPreset !== 'original' ||
+    cropActive ||
     !isIdentityGrade(opts.grade) ||
     hasVideoOverlay(opts.overlay) ||
     multiCut

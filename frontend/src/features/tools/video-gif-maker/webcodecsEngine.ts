@@ -71,10 +71,6 @@ export async function runWebCodecsExport(req: WebCodecsExportRequest): Promise<{
   let reusableCtx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null;
   const filterCss = buildCanvasFilterString(req.grade);
 
-  const cropOption = req.crop
-    ? { left: req.crop.x, top: req.crop.y, width: req.crop.w, height: req.crop.h }
-    : undefined;
-
   const needsTranscode = needsCanvasProcess || Boolean(req.crop) || Boolean(req.maxHeight) || !req.streamCopy;
 
   try {
@@ -89,8 +85,18 @@ export async function runWebCodecsExport(req: WebCodecsExportRequest): Promise<{
           : undefined,
       copy: req.streamCopy && !needsTranscode ? { mode: 'preferred' } : false,
       video: (track) => {
-        const baseW = req.crop ? req.crop.w : track.displayWidth;
-        const baseH = req.crop ? req.crop.h : track.displayHeight;
+        const trackW = Math.max(2, track.displayWidth & ~1);
+        const trackH = Math.max(2, track.displayHeight & ~1);
+        let safeCrop: { left: number; top: number; width: number; height: number } | undefined;
+        if (req.crop) {
+          const left = Math.max(0, Math.min(trackW - 2, req.crop.x & ~1));
+          const top = Math.max(0, Math.min(trackH - 2, req.crop.y & ~1));
+          const width = Math.max(2, Math.min(trackW - left, req.crop.w & ~1));
+          const height = Math.max(2, Math.min(trackH - top, req.crop.h & ~1));
+          safeCrop = { left, top, width, height };
+        }
+        const baseW = safeCrop ? safeCrop.width : track.displayWidth;
+        const baseH = safeCrop ? safeCrop.height : track.displayHeight;
         let targetH: number | undefined;
         let targetW: number | undefined;
         if (req.maxHeight && baseH > req.maxHeight) {
@@ -99,7 +105,7 @@ export async function runWebCodecsExport(req: WebCodecsExportRequest): Promise<{
         }
 
         return {
-          crop: cropOption,
+          crop: safeCrop,
           width: targetW,
           height: targetH,
           codec: req.format === 'webm' ? 'vp9' : 'avc',

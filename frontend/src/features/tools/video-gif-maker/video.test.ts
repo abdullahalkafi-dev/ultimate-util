@@ -2,13 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { buildAudioArgs, buildConvertArgs, buildFfmpegEditArgs, buildGifArgs, buildTrimArgs } from './args';
 import { classifyHardware, computeLiveEta, estimateRenderPlan, formatDurationShort } from './hardware';
 import {
+  applyEdgeInset,
   buildCanvasFilterString,
   computeCropRect,
   createInitialSegments,
   DEFAULT_COLOR_GRADE,
   EMPTY_OVERLAY,
+  FULL_CROP,
+  hasActiveVideoEdits,
   keptDuration,
   keptSegments,
+  normalizedCropFromPreset,
+  normalizedCropToPixelRect,
   splitSegmentsAt,
   toggleSegmentKeep,
 } from './themes';
@@ -112,6 +117,19 @@ describe('video-gif-maker FFmpeg command builders', () => {
     expect(gif[gif.indexOf('-filter_complex') + 1]).toContain('palettegen');
     expect(gif[gif.indexOf('-filter_complex') + 1]).toContain('paletteuse=dither=bayer');
     expect(gif).toContain('clip.gif');
+
+    const croppedGif = buildGifArgs({
+      inputName: 'in.mp4',
+      outputName: 'clip.gif',
+      startSec: 0,
+      endSec: 3,
+      fps: 10,
+      width: 480,
+      dither: 'bayer',
+      loop: 0,
+      crop: { x: 0, y: 0, w: 1280, h: 580 },
+    });
+    expect(croppedGif[croppedGif.indexOf('-filter_complex') + 1]).toContain('crop=1280:580:0:0,fps=10');
   });
 
   it('builds FFmpeg fallback edit args for multi-segment concat, crop, and color grade', () => {
@@ -250,6 +268,53 @@ describe('video crop, timeline segments & themes', () => {
     expect(keptSegments(segs)).toHaveLength(1);
     segs = toggleSegmentKeep(segs, segs[2]!.id);
     expect(keptSegments(segs)).toHaveLength(1);
+  });
+
+  it('supports freeform normalized edge insets and maps to even pixel crop rectangles', () => {
+    expect(normalizedCropToPixelRect(1920, 1080, FULL_CROP)).toBeNull();
+
+    // Trim bottom 15% strip and top 5% strip off 1920x1080
+    let norm = applyEdgeInset(FULL_CROP, 'bottom', 0.15);
+    norm = applyEdgeInset(norm, 'top', 0.05);
+    const rect = normalizedCropToPixelRect(1920, 1080, norm);
+    expect(rect).not.toBeNull();
+    expect(rect!.x).toBe(0);
+    expect(rect!.w).toBe(1920);
+    expect(rect!.y % 2).toBe(0);
+    expect(rect!.h % 2).toBe(0);
+    expect(rect!.h).toBeLessThan(1080);
+    expect(rect!.y + rect!.h).toBeLessThanOrEqual(1080);
+
+    // Edge inset clamps so remaining region never collapses below minSize
+    const extreme = applyEdgeInset(FULL_CROP, 'bottom', 0.99);
+    expect(extreme.h).toBeGreaterThanOrEqual(0.049);
+
+    const portraitNorm = normalizedCropFromPreset(1920, 1080, '9:16');
+    const portraitRect = normalizedCropToPixelRect(1920, 1080, portraitNorm);
+    expect(portraitRect).not.toBeNull();
+    expect(portraitRect!.h).toBe(1080);
+    expect(portraitRect!.w).toBeCloseTo(608, -1);
+
+    expect(
+      hasActiveVideoEdits({
+        cropPreset: 'free',
+        hasCrop: false,
+        grade: DEFAULT_COLOR_GRADE,
+        overlay: EMPTY_OVERLAY,
+        segments: createInitialSegments(10),
+        durationSec: 10,
+      }),
+    ).toBe(false);
+    expect(
+      hasActiveVideoEdits({
+        cropPreset: 'free',
+        hasCrop: true,
+        grade: DEFAULT_COLOR_GRADE,
+        overlay: EMPTY_OVERLAY,
+        segments: createInitialSegments(10),
+        durationSec: 10,
+      }),
+    ).toBe(true);
   });
 
   it('builds CSS/Canvas filter strings for color themes', () => {
