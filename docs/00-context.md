@@ -1,18 +1,16 @@
 # Current context
 
-_Last updated: 2026-11-26_
+_Last updated: 2026-12-07_
 
 ## Status
-Phase 3: build, nearly done. Specs, design, backend, frontend and all 33 tools are built, committed and pushed. The production build and the Docker stack work. Every tool was exercised in a real browser (Chromium).
+Ready for VPS deployment (`https://ultimate-util.joura.info`). Specs, design, backend (MongoDB + Fastify + Google OAuth), frontend and all 33 tools are built, committed and pushed. Per-account item-count quotas were removed (keeping single-document byte limits), open owner questions in `features/_shared/open-questions.md` are resolved, and the remaining Audit-2 minor tool bugs (`@id` XML conversion, Tailwind v4 `--color-` prefixing, palette import deduplication) are fixed.
 
-**Latest report: [handoff/2026-11-26-audit-2.md](handoff/2026-11-26-audit-2.md)** (known limits and untested items are listed there). The older [status handoff](handoff/2026-11-19-status-and-next-steps.md) is historical: its per-tool table is out of date.
+**Latest reports:** [deploy-vps.md](deploy-vps.md) · [handoff/2026-11-26-audit-2.md](handoff/2026-11-26-audit-2.md).
 
 ## Next steps
-1. Owner decisions: the 47 open questions in features/_shared/open-questions.md.
-2. Owner supplies: Google OAuth credentials (then AUTH_MODE=google), Atlas URL, deployment and domain access.
-3. Test on Firefox, Safari and real phones; test the items listed as untested in audit 2.
-4. Backend integration tests for the cloud tools beyond the current 21.
-5. Deployment.
+1. Deploy Docker Compose stack on the owner's VPS behind HTTPS reverse proxy and test real Google Sign-In (`AUTH_MODE=google`) on `https://ultimate-util.joura.info`.
+2. Publish the Google OAuth consent screen under Audience when ready for users beyond listed test users.
+3. Optional cross-browser verification on Firefox, Safari and real phones (items noted in Audit 2).
 
 ## Key facts
 - Monorepo: `frontend/` (Next.js 16, Redux Toolkit + RTK Query), `backend/` (Fastify + Mongoose), `shared/` (zod schemas). pnpm 12, Docker Compose with local MongoDB.

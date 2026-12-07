@@ -17,3 +17,10 @@
 
 ## 2026-11-26: production build uses webpack
 `next build` with Turbopack hangs forever on this codebase (no error, low CPU, nothing written). `next build --webpack` finishes in under a minute and printed the real errors that Turbopack hid (a CSS module using `::highlight(...)`, and the qpdf wasm glue importing Node's `fs`). The build script now passes `--webpack`. `next dev` still uses Turbopack. Revisit when Next.js is upgraded.
+
+## 2026-12-07: owner deployment, Google OAuth and no-quota decisions
+- **Hosting & database:** Self-hosted on the owner's VPS (`https://ultimate-util.joura.info`) with the bundled MongoDB + Fastify + Next.js Docker Compose stack (no external BaaS/Supabase/Firebase needed). See `docs/deploy-vps.md`.
+- **Auth:** Google OAuth only (`AUTH_MODE=google`) via redirect PKCE flow; mock login stays disabled in production (`NODE_ENV=production`).
+- **Quotas & limits:** Per-account item-count quotas (1,000 snippets, 500 notes, 200 TOTP, 100 library items, 100 clipboard items, 100 habits) and clipboard total-storage quota removed per owner decision. Technical single-item payload safety caps (10 MB clipboard file, 50 KB note, 100 KB snippet, 16 MB request body) remain to protect MongoDB document limits.
+- **Attachments:** Clipboard downloads stay private to the signed-in owner and are served with `Content-Type: application/octet-stream`, `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`.
+- **Open questions closed:** All remaining items in `docs/features/_shared/open-questions.md` resolved with the implemented defaults.
