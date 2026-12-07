@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Banner, ConfirmDialog, Dialog, EmptyState, ErrorBanner, Field, SegmentedControl, Tabs, useToast } from '@/components/ui';
 import { downloadText } from '@/lib/files';
 import { readJson, writeJson } from '@/lib/storage';
-import { apiErrorCode, apiErrorMessage } from '@/store/api/base';
+import { apiErrorMessage } from '@/store/api/base';
 import {
   useCreateFocusSessionMutation, useCreateHabitMutation, useDeleteFocusSessionMutation, useDeleteHabitMutation,
   useListFocusSessionsQuery, useListHabitsQuery, useUpdateHabitMutation,
@@ -164,11 +164,10 @@ export default function PomodoroHabitTracker() {
   const addHabit = async () => {
     const name = newHabit.trim();
     if (!name) return setHabitErr('Give the habit a name.');
-    if (habits.length >= 100) return setHabitErr('You reached the limit of 100 habits. Archive or delete some first.');
     try {
       await createHabit({ name: name.slice(0, 120), targetPerWeek: target, checkins: [], archived: false }).unwrap();
       setNewHabit(''); setHabitErr('');
-    } catch (e) { setHabitErr(apiErrorCode(e) === 'QUOTA_EXCEEDED' ? 'Habit limit reached.' : apiErrorMessage(e)); }
+    } catch (e) { setHabitErr(apiErrorMessage(e)); }
   };
   const patchHabit = async (h: HabitDto, patch: Partial<Pick<HabitDto, 'checkins' | 'archived'>>) => {
     try { await updateHabit({ id: h.id, body: { name: h.name, targetPerWeek: h.targetPerWeek, checkins: h.checkins, archived: h.archived, ...patch } }).unwrap(); }

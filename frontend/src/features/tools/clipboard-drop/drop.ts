@@ -29,19 +29,15 @@ export interface Usage {
   bytes: number;
 }
 
-/** Client-side mirror of the server quota checks, so the user is told before uploading. */
-export function checkSend(input: { kind: 'text' | 'link' | 'file'; bytes: number; encrypted?: boolean }, usage: Usage): SendCheck {
+/** Client-side mirror of the server payload checks, so the user is told before uploading. */
+export function checkSend(input: { kind: 'text' | 'link' | 'file'; bytes: number; encrypted?: boolean }, _usage?: Usage): SendCheck {
   const { kind, bytes, encrypted } = input;
   if (bytes <= 0) return { ok: false, reason: 'Nothing to send.' };
-  if (usage.items >= LIMITS.items) return { ok: false, reason: 'Your clipboard is full (100 items). Delete some items first.' };
   if (encrypted && bytes > LIMITS.encryptedPayloadBytes) {
     return { ok: false, reason: 'End-to-end encrypted items are limited to about 270 KB. Turn encryption off or send something smaller.' };
   }
   if (bytes > LIMITS.fileBytes) {
     return { ok: false, reason: `This item is larger than 10 MB (${(bytes / 1048576).toFixed(1)} MB). Compress it first.` };
-  }
-  if (usage.bytes + bytes > LIMITS.totalBytes) {
-    return { ok: false, reason: 'Your clipboard storage is full (100 MB). Delete some items first.' };
   }
   if (kind !== 'file' && !encrypted && bytes > LIMITS.textBytes) return { ok: true, asFile: true };
   return { ok: true };

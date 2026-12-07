@@ -11,9 +11,9 @@ describe('size and quota checks', () => {
     const r = checkSend({ kind: 'file', bytes: 11 * 1024 * 1024 }, empty);
     expect(r.ok).toBe(false);
   });
-  it('blocks when items or total storage are full', () => {
-    expect(checkSend({ kind: 'text', bytes: 10 }, { items: 100, bytes: 0 }).ok).toBe(false);
-    expect(checkSend({ kind: 'file', bytes: 5_000_000 }, { items: 5, bytes: 102_000_000 }).ok).toBe(false);
+  it('allows any item count and cumulative storage while keeping per-file caps', () => {
+    expect(checkSend({ kind: 'text', bytes: 10 }, { items: 1000, bytes: 500_000_000 }).ok).toBe(true);
+    expect(checkSend({ kind: 'file', bytes: 5_000_000 }, { items: 500, bytes: 1_000_000_000 }).ok).toBe(true);
   });
   it('offers long text as a file', () => {
     expect(checkSend({ kind: 'text', bytes: 60_000 }, empty)).toEqual({ ok: true, asFile: true });

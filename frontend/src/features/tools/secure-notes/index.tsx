@@ -6,7 +6,7 @@ import { downloadBlob, downloadText, zipFiles } from '@/lib/files';
 import { decryptJson, encryptJson, rewrapWithPassphrase, strongEnoughPassphrase } from '@/lib/crypto/vault';
 import { getVaultKey, lockVault, setAutoLockMinutes } from '@/lib/crypto/session';
 import { useVaultKey } from '@/hooks/useVaultKey';
-import { apiErrorCode, apiErrorMessage } from '@/store/api/base';
+import { apiErrorMessage } from '@/store/api/base';
 import { useCreateNoteMutation, useDeleteNoteMutation, useListNotesQuery, useUpdateNoteMutation } from '@/store/api/resources.api';
 import { useRewrapVaultMutation } from '@/store/api/vault.api';
 import type { EncryptedItemDto } from '@uu/shared';
@@ -17,7 +17,6 @@ import {
 } from './notes';
 import s from './styles.module.css';
 
-const QUOTA = 500;
 type Tab = 'scratch' | 'notes' | 'trash';
 type View = 'edit' | 'both' | 'preview';
 interface Draft { title: string; body: string; tags: string }
@@ -182,7 +181,7 @@ export default function SecureNotes() {
       setAnnounce('Saved');
     } catch (e) {
       setSaveState('error');
-      setSaveError(apiErrorCode(e) === 'QUOTA_EXCEEDED' ? 'You reached the 500-note limit. Delete notes (and empty the trash) or export them.' : e instanceof Error && e.message === 'locked' ? 'The vault is locked.' : apiErrorMessage(e, 'Could not save. Your text is still here; it will retry on the next edit.'));
+      setSaveError(e instanceof Error && e.message === 'locked' ? 'The vault is locked.' : apiErrorMessage(e, 'Could not save. Your text is still here; it will retry on the next edit.'));
     } finally {
       savingRef.current = false;
       if (pendingRef.current) { pendingRef.current = false; void flush(); }
@@ -225,7 +224,6 @@ export default function SecureNotes() {
   };
 
   const newNote = async (kind: 'note' | 'scratch' = 'note') => {
-    if (kind === 'note' && rows.length >= QUOTA) { setActionError('You reached the 500-note limit. Delete notes (and empty the trash) or export them.'); return; }
     await flush();
     setTab(kind === 'scratch' ? 'scratch' : 'notes');
     setSelectedId(null); setCreating(kind); setDirty(false); dirtyRef.current = false; baseRef.current = '';
@@ -353,7 +351,6 @@ export default function SecureNotes() {
   const bytes = byteLength(draft.body);
   const hasEditor = selectedId !== null || creating !== null;
   const current = rows.find((r) => r.id === selectedId)?.note ?? null;
-  const used = rows.length;
   const listRows = tab === 'trash' ? trashed : filtered;
   const blurred = blurHidden && hiddenNow;
 
@@ -362,7 +359,6 @@ export default function SecureNotes() {
       <div className="sr-only" aria-live="polite">{announce}</div>
       {isError && <ErrorBanner onRetry={() => void refetch()}>{apiErrorMessage(error, 'Could not load your notes.')}</ErrorBanner>}
       {actionError && <ErrorBanner onDismiss={() => setActionError('')}>{actionError}</ErrorBanner>}
-      {used >= QUOTA * 0.8 && <Banner kind={used >= QUOTA ? 'error' : 'warn'}>{used}/{QUOTA} notes used (the trash counts until emptied).</Banner>}
 
       <div className="row">
         <SegmentedControl label="Section" value={tab} onChange={(t) => void switchTab(t)} options={[{ id: 'scratch', label: 'Scratchpad' }, { id: 'notes', label: 'Notes' }, { id: 'trash', label: `Trash${trashed.length ? ` (${trashed.length})` : ''}` }]} />

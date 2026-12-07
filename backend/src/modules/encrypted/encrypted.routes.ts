@@ -20,7 +20,6 @@ export async function encryptedRoutes(app: FastifyInstance) {
     model: EncryptedItemModel,
     bodySchema: encryptedItemBodySchema,
     scope: { resource: 'totp' },
-    quota: { max: QUOTAS.totp, message: 'You have reached the limit of 200 authenticator entries.' },
   });
 
   // Secure notes (class A).
@@ -29,7 +28,6 @@ export async function encryptedRoutes(app: FastifyInstance) {
     model: EncryptedItemModel,
     bodySchema: encryptedItemBodySchema,
     scope: { resource: 'note' },
-    quota: { max: QUOTAS.notes, message: 'You have reached the limit of 500 notes.' },
     check: checkNote,
   });
 }

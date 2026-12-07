@@ -6,7 +6,7 @@ import { downloadText } from '@/lib/files';
 import { decryptJson, encryptJson } from '@/lib/crypto/vault';
 import { lockVault } from '@/lib/crypto/session';
 import { useVaultKey } from '@/hooks/useVaultKey';
-import { apiErrorCode, apiErrorMessage } from '@/store/api/base';
+import { apiErrorMessage } from '@/store/api/base';
 import {
   useCreateTotpMutation, useDeleteTotpMutation, useListTotpQuery, useUpdateTotpMutation,
 } from '@/store/api/resources.api';
@@ -16,7 +16,6 @@ import { createBackup } from './backup';
 import { generateCode, groupCode, remaining, validateEntry, type TotpEntry } from './core';
 import s from './styles.module.css';
 
-const QUOTA = 200;
 const COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base' });
 
 interface Row { id: string; sortOrder: number; dto: EncryptedItemDto; entry: TotpEntry | null }
@@ -181,8 +180,6 @@ export default function TotpAuthenticator() {
       toast(`Saved ${saved} account${saved === 1 ? '' : 's'}.`, 'success');
       return null;
     } catch (e) {
-      const skipped = items.length - saved;
-      if (apiErrorCode(e) === 'QUOTA_EXCEEDED') return `You reached the 200-entry limit. ${saved} saved, ${skipped} skipped. Delete or export entries to make room.`;
       return `${saved ? `${saved} saved. ` : ''}${apiErrorMessage(e)}`;
     }
   };
@@ -269,11 +266,10 @@ export default function TotpAuthenticator() {
       )}
       {isError && <ErrorBanner onRetry={() => void refetch()}>{apiErrorMessage(error, 'Could not load your accounts.')}</ErrorBanner>}
       {actionError && <ErrorBanner onDismiss={() => setActionError('')}>{actionError}</ErrorBanner>}
-      {count >= QUOTA * 0.8 && <Banner kind={count >= QUOTA ? 'error' : 'warn'}>{count}/{QUOTA} entries used.{count >= QUOTA ? ' Delete or export entries before adding more.' : ''}</Banner>}
 
       <div className="row">
         <Field label="Search">{(id) => <input id={id} className="input" type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Issuer or account" />}</Field>
-        <button type="button" className="btn primary" onClick={() => setAdding(true)} disabled={count >= QUOTA}><Icon name="plus" /> Add</button>
+        <button type="button" className="btn primary" onClick={() => setAdding(true)}><Icon name="plus" /> Add</button>
         <button type="button" className="btn" aria-pressed={hidden} onClick={() => { setHidden(!hidden); setRevealed({}); }}><Icon name="eye" /> {hidden ? 'Show codes' : 'Hide codes'}</button>
         <button type="button" className="btn" onClick={() => setExporting(true)} disabled={!count}><Icon name="download" /> Backup</button>
         <button type="button" className="btn" onClick={lockVault}><Icon name="lock" /> Lock now</button>
@@ -337,9 +333,9 @@ export default function TotpAuthenticator() {
         })}
       </ul>
 
-      <p className="hint">Local codes: computed on this device. {count}/{QUOTA} entries. Do not store the 2FA for your Google account or this site here, and keep each service&apos;s recovery codes elsewhere.</p>
+      <p className="hint">Local codes: computed on this device. {count} entries. Do not store the 2FA for your Google account or this site here, and keep each service&apos;s recovery codes elsewhere.</p>
 
-      <AddDialog open={adding} onClose={() => setAdding(false)} folders={folders} room={QUOTA - count} onSave={saveItems}
+      <AddDialog open={adding} onClose={() => setAdding(false)} folders={folders} room={Number.MAX_SAFE_INTEGER} onSave={saveItems}
         existing={rows.filter((r) => r.entry).map((r) => ({ id: r.id, entry: r.entry as TotpEntry }))} />
 
       <Dialog open={editing !== null} title="Edit account" onClose={() => setEditing(null)}

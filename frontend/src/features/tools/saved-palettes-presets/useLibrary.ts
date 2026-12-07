@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSession } from '@/hooks/useSession';
 import { readJson, writeJson, removeKey } from '@/lib/storage';
-import { apiErrorCode, apiErrorMessage } from '@/store/api/base';
+import { apiErrorMessage } from '@/store/api/base';
 import {
   useCreatePaletteMutation,
   useDeletePaletteMutation,
@@ -11,7 +11,7 @@ import {
   useUpdatePaletteMutation,
 } from '@/store/api/resources.api';
 import {
-  ACCOUNT_CAP, LOCAL_CAP, LOCAL_KEY, isLibItemArray, newLocalId, planMerge,
+  LOCAL_KEY, isLibItemArray, newLocalId, planMerge,
   type LibDraft, type LibItem, type MergePlan,
 } from './library';
 
@@ -56,12 +56,11 @@ export function useLibrary() {
 
   const remote = useMemo<LibItem[]>(() => (list.data ?? []).map((p) => ({ id: p.id, kind: p.kind, name: p.name, tags: p.tags, data: p.data, createdAt: p.createdAt, updatedAt: p.updatedAt })), [list.data]);
   const items = isAuthed ? remote : local;
-  const cap = isAuthed ? ACCOUNT_CAP : LOCAL_CAP;
+  const cap = Number.POSITIVE_INFINITY;
 
   /** Returns an error message, or null on success. */
   const add = useCallback(
     async (draft: LibDraft): Promise<string | null> => {
-      if (items.length >= cap) return `The library is full (${cap} items). Delete or export some items first.`;
       if (!isAuthed) {
         const now = new Date().toISOString();
         persistLocal([{ id: newLocalId(), ...draft, createdAt: now, updatedAt: now }, ...local]);
@@ -71,10 +70,10 @@ export function useLibrary() {
         await createPalette(draft).unwrap();
         return null;
       } catch (e) {
-        return apiErrorCode(e) === 'QUOTA_EXCEEDED' ? `Your account library is full (${ACCOUNT_CAP} items).` : apiErrorMessage(e, 'Could not save. Try again.');
+        return apiErrorMessage(e, 'Could not save. Try again.');
       }
     },
-    [items.length, cap, isAuthed, local, persistLocal, createPalette],
+    [isAuthed, local, persistLocal, createPalette],
   );
 
   const update = useCallback(
@@ -125,7 +124,7 @@ export function useLibrary() {
     [createPalette, updatePalette, persistLocal],
   );
 
-  const buildPlan = useCallback(() => planMerge(local, remote, ACCOUNT_CAP), [local, remote]);
+  const buildPlan = useCallback(() => planMerge(local, remote), [local, remote]);
 
   const status = (list.error as { status?: unknown } | undefined)?.status;
   return {

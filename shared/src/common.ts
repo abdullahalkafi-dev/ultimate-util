@@ -24,7 +24,7 @@ export type SyncMeta = z.infer<typeof syncMetaSchema>;
 export const listQuerySchema = z.object({
   updatedSince: z.string().datetime().optional(),
   includeDeleted: z.enum(['true', 'false']).optional(),
-  limit: z.coerce.number().int().min(1).max(1000).default(500),
+  limit: z.coerce.number().int().min(1).max(10_000).default(5000),
 });
 export type ListQuery = z.infer<typeof listQuerySchema>;
 

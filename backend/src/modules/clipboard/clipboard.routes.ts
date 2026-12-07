@@ -21,7 +21,7 @@ export async function clipboardRoutes(app: FastifyInstance) {
   const live = (userId: string) => ({ owner: userId, deletedAt: null, expiresAt: { $gt: new Date() } });
 
   app.get('/clipboard', base, async (request) => {
-    const docs = await DropModel.find(live(request.userId)).sort({ pinned: -1, createdAt: -1 }).limit(QUOTAS.clipboardItems);
+    const docs = await DropModel.find(live(request.userId)).sort({ pinned: -1, createdAt: -1 });
     return ok(docs.map(publicDrop));
   });
 
@@ -36,14 +36,6 @@ export async function clipboardRoutes(app: FastifyInstance) {
     const size = sizeOf(body.text, body.fileData, body.encrypted);
     if (size > QUOTAS.clipboardFileBytes) {
       throw AppError.quota('This item is larger than 10 MB. Send a smaller file.');
-    }
-    const active = await DropModel.find(live(request.userId)).select('size');
-    if (active.length >= QUOTAS.clipboardItems) {
-      throw AppError.quota('Your clipboard is full (100 items). Delete some items first.');
-    }
-    const used = active.reduce((sum, d) => sum + d.size, 0);
-    if (used + size > QUOTAS.clipboardTotalBytes) {
-      throw AppError.quota('Your clipboard storage is full (100 MB). Delete some items first.');
     }
     const { expiresInDays, ...rest } = body;
     const doc = await DropModel.create({

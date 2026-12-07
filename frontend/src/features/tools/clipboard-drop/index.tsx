@@ -346,7 +346,7 @@ export default function ClipboardDrop() {
       <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
         <div className="row" role="status" aria-live="polite">
           <span className={s.pill}>{live.connected ? 'Live' : 'Reconnecting, checking every 15 s'}</span>
-          <span className="muted">{usage.items} of {LIMITS.items} items, {formatBytes(usage.bytes)} of 100 MB</span>
+          <span className="muted">{usage.items} {usage.items === 1 ? 'item' : 'items'}, {formatBytes(usage.bytes)}</span>
         </div>
         <div className={s.actions}>
           <button type="button" className="btn" onClick={() => setShowQr(true)}>Open on another device</button>

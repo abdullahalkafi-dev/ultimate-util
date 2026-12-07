@@ -4,14 +4,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Banner, ConfirmDialog, Dialog, EmptyState, ErrorBanner, Field, Icon, ProgressBar, SegmentedControl, useToast } from '@/components/ui';
 import { downloadText } from '@/lib/files';
 import { readJson, writeJson } from '@/lib/storage';
-import { apiErrorCode, apiErrorMessage } from '@/store/api/base';
+import { apiErrorMessage } from '@/store/api/base';
 import {
   useCreateSnippetMutation, useDeleteSnippetMutation, useListSnippetsQuery, useUpdateSnippetMutation,
 } from '@/store/api/resources.api';
 import type { SnippetBody, SnippetDto } from '@uu/shared';
 import { LANGUAGE_OPTIONS, guessLanguage, highlight } from './highlight';
 import {
-  EXTENSIONS, MAX_BODY_BYTES, QUOTA, WARN_BODY_BYTES, bodyBytes, buildExport, detectSecret, fillVariables, findDuplicate, fuzzySearch, guessKind,
+  EXTENSIONS, MAX_BODY_BYTES, WARN_BODY_BYTES, bodyBytes, buildExport, detectSecret, fillVariables, findDuplicate, fuzzySearch, guessKind,
   isTrashExpired, isTrashed, parseImport, parseVariables, titleFromBody, trashFolder, untrashFolder,
 } from './snippets';
 import s from './styles.module.css';
@@ -144,7 +144,6 @@ export default function SnippetManager() {
   });
 
   const startNew = (over: Partial<Draft> = {}) => {
-    if (live.length >= QUOTA) { setActionError('You reached the 1,000-snippet limit. Export snippets and empty the trash or delete some.'); return; }
     setFormError(''); setSecretIgnored(false); setDraft(newDraft(over));
   };
 
@@ -178,7 +177,7 @@ export default function SnippetManager() {
       setDraft(null);
       toast('Saved', 'success');
     } catch (e) {
-      setFormError(apiErrorCode(e) === 'QUOTA_EXCEEDED' ? 'You reached the 1,000-snippet limit. Delete some or export them.' : apiErrorMessage(e));
+      setFormError(apiErrorMessage(e));
     }
     setBusy(false);
   };
@@ -225,15 +224,13 @@ export default function SnippetManager() {
     let done = 0;
     try {
       for (const b of todo) {
-        if (live.length + done >= QUOTA) throw Object.assign(new Error('quota'), { quota: true });
         await createSnippet(b).unwrap();
         done++;
       }
       toast(`Imported ${done} snippet(s).`, 'success');
       setImportOpen(false); setImportState(null);
     } catch (e) {
-      const q = (e as { quota?: boolean }).quota || apiErrorCode(e) === 'QUOTA_EXCEEDED';
-      setImportError(`${done} imported. ${q ? `Stopped at the 1,000-snippet limit; ${todo.length - done} skipped.` : apiErrorMessage(e)}`);
+      setImportError(`${done} imported. ${apiErrorMessage(e)}`);
     }
     setBusy(false);
   };
@@ -261,7 +258,6 @@ export default function SnippetManager() {
       <Banner kind="info">Snippets are saved to your account and are readable by the service (not end-to-end encrypted). Put secrets in Secure Notes instead.</Banner>
       {isError && <ErrorBanner onRetry={() => void refetch()}>{apiErrorMessage(error, 'Could not load your snippets.')}</ErrorBanner>}
       {actionError && <ErrorBanner onDismiss={() => setActionError('')}>{actionError}</ErrorBanner>}
-      {live.length >= QUOTA * 0.8 && <Banner kind={live.length >= QUOTA ? 'error' : 'warn'}>{live.length}/{QUOTA} snippets used. {live.length >= QUOTA ? 'Export and delete some to add more.' : ''}</Banner>}
 
       <div className="row">
         <button type="button" className="btn primary" onClick={() => startNew()}><Icon name="plus" /> New</button>
