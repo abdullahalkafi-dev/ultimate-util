@@ -6,12 +6,25 @@ import {
 } from '@/components/ui';
 import { downloadBlob, formatBytes, outputName, readFirstBytes, sniffType } from '@/lib/files';
 import {
-  buildAudioArgs, buildConvertArgs, buildGifArgs, buildTrimArgs,
+  buildAudioArgs, buildConvertArgs, buildFfmpegEditArgs, buildGifArgs, buildTrimArgs,
   type AudioAction, type ConvertFormat, type ConvertResolution, type GifDither,
 } from './args';
 import { runFfmpegJob, terminateFfmpeg } from './ffmpegClient';
-import { clampRange, estimateOutputBytes, formatTimestamp, parseTimestamp, type ToolOperationMode } from './time';
+import {
+  computeLiveEta, defaultHardwareProfile, estimateRenderPlan, formatDurationShort, MODE_INFO, probeHardware,
+  type HardwareProfile, type PerformanceMode,
+} from './hardware';
+import {
+  buildCanvasFilterString, COLOR_THEMES, computeCropRect, createInitialSegments, CROP_PRESETS,
+  DEFAULT_COLOR_GRADE, EMPTY_OVERLAY, hasActiveVideoEdits, keptDuration, keptSegments,
+  splitSegmentsAt, toggleSegmentKeep,
+  type ClipSegment, type ColorGrade, type CropPreset, type VideoOverlay,
+} from './themes';
+import { clampRange, estimateOutputBytes, formatTimestamp, parseTimestamp } from './time';
+import { runWebCodecsExport, type ExportQualityTier } from './webcodecsEngine';
 import styles from './styles.module.css';
+
+type EditorTab = 'edit' | 'audio' | 'convert' | 'gif';
 
 interface SourceMedia {
   file: File;
@@ -26,14 +39,15 @@ interface OutputResult {
   url: string;
   filename: string;
   kind: 'video' | 'audio' | 'gif';
+  engineUsed: string;
 }
 
 const ACCEPT_MEDIA = [
   'video/mp4', 'video/webm', 'video/quicktime', 'video/x-matroska',
   'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/mp4', '.mov', '.mkv',
 ];
-const SOFT_LIMIT_BYTES = 100 * 1024 * 1024;
-const HARD_WARN_BYTES = 300 * 1024 * 1024;
+const HARD_WARN_BYTES = 1500 * 1024 * 1024;
+const PERF_MODES: PerformanceMode[] = ['eco', 'balanced', 'turbo'];
 
 function writeWavToneBuffer(seconds = 3): File {
   const sampleRate = 22050;
@@ -70,8 +84,8 @@ async function createSampleClipFile(): Promise<File> {
     return writeWavToneBuffer(3);
   }
   const c = document.createElement('canvas');
-  c.width = 480;
-  c.height = 270;
+  c.width = 640;
+  c.height = 360;
   const ctx = c.getContext('2d');
   if (!ctx || typeof c.captureStream !== 'function') {
     return writeWavToneBuffer(3);
@@ -87,27 +101,28 @@ async function createSampleClipFile(): Promise<File> {
     rec.ondataavailable = (e) => {
       if (e.data.size > 0) chunks.push(e.data);
     };
-
     const done = new Promise<Blob>((resolve) => {
       rec.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' }));
     });
-
     rec.start();
     const start = performance.now();
     await new Promise<void>((resolve) => {
       const drawFrame = () => {
         const elapsed = (performance.now() - start) / 1000;
-        ctx.fillStyle = '#0f172a';
+        const grad = ctx.createLinearGradient(0, 0, c.width, c.height);
+        grad.addColorStop(0, '#0f172a');
+        grad.addColorStop(1, '#1e3a8a');
+        ctx.fillStyle = grad;
         ctx.fillRect(0, 0, c.width, c.height);
-        const x = 60 + ((Math.sin(elapsed * 2.5) + 1) / 2) * 320;
-        ctx.fillStyle = '#2446f0';
+        const x = 90 + ((Math.sin(elapsed * 2.4) + 1) / 2) * 420;
+        ctx.fillStyle = '#38bdf8';
         ctx.beginPath();
-        ctx.arc(x + 24, 135, 42, 0, Math.PI * 2);
+        ctx.arc(x, 180, 48, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 20px system-ui, sans-serif';
-        ctx.fillText(`Sample ${elapsed.toFixed(1)}s`, 24, 38);
-        if (elapsed < 2.2) {
+        ctx.font = 'bold 24px system-ui, sans-serif';
+        ctx.fillText(`Demo Clip · ${elapsed.toFixed(1)}s`, 28, 46);
+        if (elapsed < 3.0) {
           requestAnimationFrame(drawFrame);
         } else {
           rec.stop();
@@ -117,7 +132,7 @@ async function createSampleClipFile(): Promise<File> {
       requestAnimationFrame(drawFrame);
     });
     const blob = await done;
-    return new File([blob], 'sample-motion.webm', { type: 'video/webm' });
+    return new File([blob], 'sample-tutorial.webm', { type: 'video/webm' });
   } catch {
     return writeWavToneBuffer(3);
   }
@@ -125,30 +140,50 @@ async function createSampleClipFile(): Promise<File> {
 
 export default function VideoGifMakerTool() {
   const toast = useToast();
+  const [profile, setProfile] = useState<HardwareProfile>(() => defaultHardwareProfile());
+  const [perfMode, setPerfMode] = useState<PerformanceMode>('eco');
+
   const [source, setSource] = useState<SourceMedia | null>(null);
+  const [videoDims, setVideoDims] = useState<{ w: number; h: number }>({ w: 1280, h: 720 });
   const [durationSec, setDurationSec] = useState(0);
   const [currentSec, setCurrentSec] = useState(0);
   const [startSec, setStartSec] = useState(0);
   const [endSec, setEndSec] = useState(0);
   const [startText, setStartText] = useState('00:00.000');
   const [endText, setEndText] = useState('00:00.000');
+  const [segments, setSegments] = useState<ClipSegment[]>([]);
 
-  const [mode, setMode] = useState<ToolOperationMode>('trim');
-  const [accurateTrim, setAccurateTrim] = useState(false);
+  const [tab, setTab] = useState<EditorTab>('edit');
 
+  // Edit & Trim controls
+  const [editFormat, setEditFormat] = useState<ConvertFormat>('mp4');
+  const [editQuality, setEditQuality] = useState<ExportQualityTier>('balanced');
+  const [editMaxHeight, setEditMaxHeight] = useState<'original' | '1080' | '720' | '480'>('original');
+  const [streamCopyTrim, setStreamCopyTrim] = useState(true);
+  const [cropPreset, setCropPreset] = useState<CropPreset>('original');
+  const [cropPanX, setCropPanX] = useState(0);
+  const [cropPanY, setCropPanY] = useState(0);
+  const [grade, setGrade] = useState<ColorGrade>(DEFAULT_COLOR_GRADE);
+  const [overlay, setOverlay] = useState<VideoOverlay>(EMPTY_OVERLAY);
+
+  // Audio controls
   const [audioAction, setAudioAction] = useState<AudioAction>('mute');
   const [volumeDb, setVolumeDb] = useState(0);
 
+  // Convert controls
   const [convertFormat, setConvertFormat] = useState<ConvertFormat>('mp4');
   const [convertRes, setConvertRes] = useState<ConvertResolution>('original');
   const [convertCrf, setConvertCrf] = useState(23);
 
+  // GIF controls
   const [gifWidth, setGifWidth] = useState(480);
   const [gifFps, setGifFps] = useState(12);
   const [gifDither, setGifDither] = useState<GifDither>('bayer');
   const [gifLoop, setGifLoop] = useState(0);
 
   const [progress, setProgress] = useState<number | null>(null);
+  const [renderLabel, setRenderLabel] = useState('Processing…');
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [logs, setLogs] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
@@ -156,6 +191,15 @@ export default function VideoGifMakerTool() {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const cancelWebCodecsRef = useRef<(() => Promise<void>) | null>(null);
+  const renderStartedAtRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    void probeHardware().then((p) => {
+      setProfile(p);
+      setPerfMode(p.recommendedMode);
+    });
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -168,6 +212,23 @@ export default function VideoGifMakerTool() {
       if (result?.url) URL.revokeObjectURL(result.url);
     };
   }, [result]);
+
+  useEffect(() => {
+    if (progress === null) {
+      renderStartedAtRef.current = null;
+      setElapsedSec(0);
+      return;
+    }
+    if (!renderStartedAtRef.current) {
+      renderStartedAtRef.current = Date.now();
+    }
+    const id = window.setInterval(() => {
+      if (renderStartedAtRef.current) {
+        setElapsedSec((Date.now() - renderStartedAtRef.current) / 1000);
+      }
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [progress]);
 
   const handleFile = useCallback(async (file: File) => {
     setError(null);
@@ -188,30 +249,38 @@ export default function VideoGifMakerTool() {
 
     if (file.size > HARD_WARN_BYTES) {
       setWarning(
-        `Large media file (${formatBytes(file.size)}): 32-bit browser WASM memory can exhaust above ~300 MB. Fast keyframe trim is safest.`,
-      );
-    } else if (file.size > SOFT_LIMIT_BYTES) {
-      setWarning(
-        `File size is ${formatBytes(file.size)}. Re-encoding in single-thread WASM may take several minutes — keyframe Trim Copy is instant.`,
+        `Very large file (${formatBytes(file.size)}): stream-copy cuts stay instant, whereas re-encoding long files works best in Balanced or Turbo desktop mode.`,
       );
     }
 
     if (isAudioOnly) {
-      setMode('audio');
+      setTab('audio');
       setAudioAction('extract-mp3');
     }
+
+    setCropPreset('original');
+    setCropPanX(0);
+    setCropPanY(0);
+    setGrade(DEFAULT_COLOR_GRADE);
+    setOverlay(EMPTY_OVERLAY);
+    setDurationSec(0);
+    setSegments([]);
 
     const url = URL.createObjectURL(file);
     setSource({ file, url, name: file.name, size: file.size, isAudioOnly });
   }, []);
 
-  const syncLoadedDuration = (dur: number) => {
+  const syncLoadedMetadata = (dur: number, w?: number, h?: number) => {
+    if (w && h && w > 0 && h > 0) {
+      setVideoDims({ w, h });
+    }
     const clean = Number.isFinite(dur) && dur > 0 ? dur : 0;
     setDurationSec(clean);
     setStartSec(0);
     setEndSec(clean);
     setStartText(formatTimestamp(0));
     setEndText(formatTimestamp(clean));
+    setSegments(createInitialSegments(clean));
   };
 
   const applyRange = (nextStart: number, nextEnd: number) => {
@@ -220,22 +289,77 @@ export default function VideoGifMakerTool() {
     setEndSec(clamped.end);
     setStartText(formatTimestamp(clamped.start));
     setEndText(formatTimestamp(clamped.end));
+    setSegments([{ id: 'range-0', startSec: clamped.start, endSec: clamped.end, keep: true }]);
   };
 
-  const selectionDuration = Math.max(0.1, endSec - startSec);
+  const cropRect = useMemo(
+    () => (cropPreset === 'original' ? null : computeCropRect(videoDims.w, videoDims.h, cropPreset, cropPanX, cropPanY)),
+    [cropPanX, cropPanY, cropPreset, videoDims.h, videoDims.w],
+  );
+
+  const mergedKept = useMemo(() => keptSegments(segments), [segments]);
+  const activeDuration = useMemo(() => {
+    if (tab === 'edit' && segments.length > 0) return Math.max(0.1, keptDuration(segments));
+    if (tab === 'gif') return Math.max(0.1, endSec - startSec);
+    return Math.max(0.1, durationSec);
+  }, [durationSec, endSec, segments, startSec, tab]);
+
+  const anyVisualEdit = useMemo(
+    () =>
+      hasActiveVideoEdits({
+        cropPreset,
+        grade,
+        overlay,
+        segments,
+        durationSec,
+      }),
+    [cropPreset, durationSec, grade, overlay, segments],
+  );
+
+  const isStreamCopyActive =
+    tab === 'edit' &&
+    streamCopyTrim &&
+    !anyVisualEdit &&
+    editMaxHeight === 'original';
+
+  const renderEstimate = useMemo(() => {
+    const outW = cropRect ? cropRect.w : videoDims.w;
+    const outH = editMaxHeight !== 'original' ? Math.min(cropRect ? cropRect.h : videoDims.h, Number(editMaxHeight)) : (cropRect ? cropRect.h : videoDims.h);
+    return estimateRenderPlan({
+      mode: perfMode,
+      durationSec: activeDuration,
+      width: outW,
+      height: outH,
+      hasFilters: anyVisualEdit || tab === 'gif',
+      isStreamCopy: isStreamCopyActive,
+      profile,
+    });
+  }, [activeDuration, anyVisualEdit, cropRect, editMaxHeight, isStreamCopyActive, perfMode, profile, tab, videoDims.h, videoDims.w]);
 
   const estimatedBytes = useMemo(() => {
     return estimateOutputBytes({
-      mode,
-      durationSec: mode === 'trim' || mode === 'gif' ? selectionDuration : Math.max(0.1, durationSec),
+      mode: tab === 'edit' ? (isStreamCopyActive ? 'trim' : 'convert') : tab,
+      durationSec: activeDuration,
       sourceBytes: source?.size,
       sourceDurationSec: durationSec,
-      width: mode === 'gif' ? gifWidth : convertRes === 'original' ? 720 : Number(convertRes),
+      width: tab === 'gif' ? gifWidth : editMaxHeight === 'original' ? (cropRect?.w ?? videoDims.w) : Number(editMaxHeight),
       fps: gifFps,
-      crf: convertCrf,
+      crf: tab === 'convert' ? convertCrf : editQuality === 'high' ? 19 : editQuality === 'compact' ? 28 : 23,
       audioAction,
     });
-  }, [audioAction, convertCrf, convertRes, durationSec, gifFps, gifWidth, mode, selectionDuration, source?.size]);
+  }, [activeDuration, audioAction, convertCrf, cropRect?.w, durationSec, editMaxHeight, editQuality, gifFps, gifWidth, isStreamCopyActive, source?.size, tab, videoDims.w]);
+
+  const previewFilterCss = useMemo(() => buildCanvasFilterString(grade), [grade]);
+
+  const cropBoxStyle = useMemo(() => {
+    if (!cropRect || videoDims.w <= 0 || videoDims.h <= 0) return null;
+    return {
+      left: `${(cropRect.x / videoDims.w) * 100}%`,
+      top: `${(cropRect.y / videoDims.h) * 100}%`,
+      width: `${(cropRect.w / videoDims.w) * 100}%`,
+      height: `${(cropRect.h / videoDims.h) * 100}%`,
+    };
+  }, [cropRect, videoDims.h, videoDims.w]);
 
   const handleRun = async () => {
     if (!source) return;
@@ -243,29 +367,116 @@ export default function VideoGifMakerTool() {
     setResult(null);
     setLogs([]);
     setProgress(0);
+    cancelWebCodecsRef.current = null;
 
     try {
       const inExt = source.name.split('.').pop()?.toLowerCase() || (source.isAudioOnly ? 'wav' : 'mp4');
       const inputName = `input.${inExt}`;
-      const inputBytes = new Uint8Array(await source.file.arrayBuffer());
 
+      if (tab === 'edit' && !source.isAudioOnly) {
+        const singleSeg = mergedKept.length <= 1 ? mergedKept[0] : undefined;
+        const canTryWebCodecs = profile.hasWebCodecs && mergedKept.length <= 1 && (!isStreamCopyActive || profile.hasWebCodecs);
+
+        if (canTryWebCodecs) {
+          setRenderLabel(`Rendering with ${renderEstimate.engineLabel}…`);
+          try {
+            const { bytes, engineUsed } = await runWebCodecsExport({
+              file: source.file,
+              format: editFormat,
+              startSec: singleSeg ? singleSeg.startSec : startSec,
+              endSec: singleSeg ? singleSeg.endSec : endSec,
+              crop: cropRect,
+              maxHeight: editMaxHeight === 'original' ? null : Number(editMaxHeight),
+              grade,
+              overlay,
+              qualityTier: editQuality,
+              mode: perfMode,
+              profile,
+              streamCopy: streamCopyTrim && !anyVisualEdit && editMaxHeight === 'original',
+              onProgress: (pct) => setProgress(pct),
+              onReadyCancel: (fn) => {
+                cancelWebCodecsRef.current = fn;
+              },
+            });
+            const outMime = editFormat === 'webm' ? 'video/webm' : 'video/mp4';
+            const blob = new Blob([bytes.slice().buffer], { type: outMime });
+            const url = URL.createObjectURL(blob);
+            const friendlyName = outputName(source.name, anyVisualEdit ? 'edited' : 'trimmed', editFormat);
+            setResult({ blob, url, filename: friendlyName, kind: 'video', engineUsed });
+            toast(`Ready (${engineUsed}): ${friendlyName}`);
+            return;
+          } catch (wcErr) {
+            const msg = wcErr instanceof Error ? wcErr.message : String(wcErr);
+            if (msg.toLowerCase().includes('cancel')) {
+              throw wcErr;
+            }
+            setLogs((prev) => [...prev, `WebCodecs bypassed (${msg}); falling back to FFmpeg WASM.`]);
+          }
+        }
+
+        // FFmpeg fallback (handles multi-segment cuts, exotic codecs, or browsers without WebCodecs)
+        setRenderLabel('Rendering with FFmpeg WASM (CPU fallback)…');
+        const inputBytes = new Uint8Array(await source.file.arrayBuffer());
+        const outName = isStreamCopyActive && mergedKept.length <= 1 ? `trimmed.${inExt}` : `edited.${editFormat}`;
+        const args =
+          isStreamCopyActive && mergedKept.length <= 1
+            ? buildTrimArgs({
+                inputName,
+                outputName: outName,
+                startSec: singleSeg ? singleSeg.startSec : startSec,
+                endSec: singleSeg ? singleSeg.endSec : endSec,
+                accurate: false,
+              })
+            : buildFfmpegEditArgs({
+                inputName,
+                outputName: outName,
+                segments: mergedKept,
+                crop: cropRect,
+                grade,
+                maxHeight: editMaxHeight === 'original' ? null : Number(editMaxHeight),
+                crf: editQuality === 'high' ? 19 : editQuality === 'compact' ? 28 : 22,
+                format: editFormat,
+                overlay,
+              });
+
+        const outBytes = await runFfmpegJob({
+          inputName,
+          inputBytes,
+          outputName: outName,
+          args,
+          onProgress: (pct) => setProgress(pct),
+          onLog: (line) => setLogs((prev) => [...prev.slice(-140), line]),
+        });
+        const outExt = outName.split('.').pop()!;
+        const outMime = outExt === 'webm' ? 'video/webm' : 'video/mp4';
+        const blob = new Blob([outBytes.slice().buffer], { type: outMime });
+        const url = URL.createObjectURL(blob);
+        const friendlyName = outputName(source.name, isStreamCopyActive ? 'trimmed' : 'edited', outExt);
+        setResult({
+          blob,
+          url,
+          filename: friendlyName,
+          kind: 'video',
+          engineUsed: isStreamCopyActive ? 'FFmpeg Stream Copy' : 'FFmpeg WASM (CPU)',
+        });
+        toast(`Ready: ${friendlyName} (${formatBytes(blob.size)})`);
+        return;
+      }
+
+      // Audio / Convert / GIF tabs use FFmpeg WASM
+      setRenderLabel('Running FFmpeg locally…');
+      const inputBytes = new Uint8Array(await source.file.arrayBuffer());
       let outName = 'output.mp4';
       let outMime = 'video/mp4';
       let kind: OutputResult['kind'] = 'video';
       let args: string[] = [];
 
-      if (mode === 'trim') {
+      if (tab === 'edit' && source.isAudioOnly) {
         outName = `trimmed.${inExt}`;
-        outMime = source.file.type || 'video/mp4';
-        kind = source.isAudioOnly ? 'audio' : 'video';
-        args = buildTrimArgs({
-          inputName,
-          outputName: outName,
-          startSec,
-          endSec,
-          accurate: accurateTrim,
-        });
-      } else if (mode === 'audio') {
+        outMime = source.file.type || 'audio/wav';
+        kind = 'audio';
+        args = buildTrimArgs({ inputName, outputName: outName, startSec, endSec, accurate: false });
+      } else if (tab === 'audio') {
         if (audioAction === 'extract-mp3') {
           outName = 'audio.mp3';
           outMime = 'audio/mpeg';
@@ -284,7 +495,7 @@ export default function VideoGifMakerTool() {
           kind = source.isAudioOnly ? 'audio' : 'video';
         }
         args = buildAudioArgs({ inputName, outputName: outName, action: audioAction, volumeDb });
-      } else if (mode === 'convert') {
+      } else if (tab === 'convert') {
         outName = `converted.${convertFormat}`;
         outMime = convertFormat === 'webm' ? 'video/webm' : 'video/mp4';
         kind = 'video';
@@ -319,25 +530,28 @@ export default function VideoGifMakerTool() {
         onProgress: (pct) => setProgress(pct),
         onLog: (line) => setLogs((prev) => [...prev.slice(-140), line]),
       });
-
       const blob = new Blob([outBytes.slice().buffer], { type: outMime });
       const url = URL.createObjectURL(blob);
       const outExt = outName.split('.').pop()!;
-      const friendlyName = outputName(source.name, mode, outExt);
-      setResult({ blob, url, filename: friendlyName, kind });
+      const friendlyName = outputName(source.name, tab, outExt);
+      setResult({ blob, url, filename: friendlyName, kind, engineUsed: 'FFmpeg WASM (CPU)' });
       toast(`Ready: ${friendlyName} (${formatBytes(blob.size)})`);
     } catch (e) {
-      console.error('ffmpeg job failed', e);
-      setError(e instanceof Error ? e.message : typeof e === 'string' && e ? e : 'FFmpeg processing failed.');
+      setError(e instanceof Error ? e.message : typeof e === 'string' && e ? e : 'Processing failed.');
     } finally {
+      cancelWebCodecsRef.current = null;
       setProgress(null);
     }
   };
 
   const handleCancel = () => {
+    if (cancelWebCodecsRef.current) {
+      void cancelWebCodecsRef.current();
+      cancelWebCodecsRef.current = null;
+    }
     terminateFfmpeg();
     setProgress(null);
-    toast('FFmpeg worker stopped.');
+    toast('Render cancelled.');
   };
 
   const seekMedia = (sec: number) => {
@@ -346,18 +560,49 @@ export default function VideoGifMakerTool() {
     setCurrentSec(sec);
   };
 
+  const liveEta = progress !== null ? computeLiveEta(progress, elapsedSec) : null;
+  const activeOverlayPreview = (tab === 'edit' || tab === 'gif') && !source?.isAudioOnly;
+
   return (
     <div className="stack">
       <Banner kind="info">
-        Runs locally with single-thread FFmpeg WebAssembly (`/vendor/ffmpeg/`). No media leaves your browser.
+        Runs 100% on your device · Detected engine: <b>{renderEstimate.engineLabel}</b> ·{' '}
+        {profile.cores} CPU threads
+        {profile.deviceMemoryGb ? ` · ${profile.deviceMemoryGb}+ GB device RAM` : ''}
       </Banner>
+
+      <div className={styles.perfStrip} role="radiogroup" aria-label="Render performance mode">
+        {PERF_MODES.map((m) => {
+          const info = MODE_INFO[m];
+          const lockedReason = profile.lockedReasons[m];
+          return (
+            <button
+              key={m}
+              type="button"
+              role="radio"
+              aria-checked={perfMode === m}
+              aria-pressed={perfMode === m}
+              disabled={Boolean(lockedReason)}
+              title={lockedReason ?? info.summary}
+              className={styles.perfCard}
+              onClick={() => setPerfMode(m)}
+            >
+              <span className={styles.perfHead}>
+                <span>{info.label}</span>
+                <span className={styles.perfBadge}>{lockedReason ? 'Locked' : info.badge}</span>
+              </span>
+              <span className={styles.perfHint}>{lockedReason ?? info.summary}</span>
+            </button>
+          );
+        })}
+      </div>
 
       <div className="row wrap">
         <div className="grow">
           <DropZone
             accept={ACCEPT_MEDIA}
             title="Drop MP4, WebM, MOV, MKV or audio file"
-            hint="Keyframe trim copy is near-instant; GIF and transcode re-encode in WASM"
+            hint="Hardware GPU WebCodecs when available, with local FFmpeg WASM fallback — zero server uploads"
             onFiles={(files) => {
               const f = files[0];
               if (f) void handleFile(f);
@@ -374,21 +619,28 @@ export default function VideoGifMakerTool() {
       </div>
 
       {progress !== null && (
-        <ProgressBar value={progress} label="Running FFmpeg locally…" onCancel={handleCancel} />
+        <ProgressBar
+          value={progress}
+          label={liveEta ? `${renderLabel} (ETA ~${formatDurationShort(liveEta.etaSeconds)})` : renderLabel}
+          onCancel={handleCancel}
+        />
       )}
       {error && <ErrorBanner onDismiss={() => setError(null)}>{error}</ErrorBanner>}
       {warning && <Banner kind="warn">{warning}</Banner>}
 
       {!source ? (
         <EmptyState icon="video" title="No media file loaded">
-          Drop a video or audio clip above, or click Try an example to generate a local sample clip.
+          Drop a tutorial recording, meme video, or audio clip above, or click Try an example.
         </EmptyState>
       ) : (
         <div className={styles.workspace}>
           <div className="panel stack">
             <div className="row wrap" style={{ justifyContent: 'space-between' }}>
               <strong className="name">{source.name}</strong>
-              <span className="muted tabular">{formatBytes(source.size)}</span>
+              <span className="muted tabular">
+                {!source.isAudioOnly && `${videoDims.w}×${videoDims.h} · `}
+                {formatBytes(source.size)}
+              </span>
             </div>
 
             <div className={styles.mediaWrap}>
@@ -398,36 +650,108 @@ export default function VideoGifMakerTool() {
                   src={source.url}
                   controls
                   style={{ width: '90%' }}
-                  onLoadedMetadata={(e) => syncLoadedDuration(e.currentTarget.duration)}
+                  onLoadedMetadata={(e) => syncLoadedMetadata(e.currentTarget.duration)}
                   onDurationChange={(e) => {
                     const d = e.currentTarget.duration;
-                    if (Number.isFinite(d) && d > 0 && d !== durationSec) syncLoadedDuration(d);
+                    if (Number.isFinite(d) && d > 0 && d !== durationSec) syncLoadedMetadata(d);
                   }}
                   onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
                 />
               ) : (
-                <video
-                  ref={videoRef}
-                  src={source.url}
-                  controls
-                  className={styles.mediaEl}
-                  onLoadedMetadata={(e) => syncLoadedDuration(e.currentTarget.duration)}
-                  onDurationChange={(e) => {
-                    const d = e.currentTarget.duration;
-                    if (Number.isFinite(d) && d > 0 && d !== durationSec) syncLoadedDuration(d);
-                  }}
-                  onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
-                />
+                <div className={styles.mediaStage}>
+                  <video
+                    ref={videoRef}
+                    src={source.url}
+                    controls
+                    className={styles.mediaEl}
+                    style={{ filter: previewFilterCss }}
+                    onLoadedMetadata={(e) =>
+                      syncLoadedMetadata(
+                        e.currentTarget.duration,
+                        e.currentTarget.videoWidth,
+                        e.currentTarget.videoHeight,
+                      )
+                    }
+                    onDurationChange={(e) => {
+                      const d = e.currentTarget.duration;
+                      const vw = e.currentTarget.videoWidth;
+                      const vh = e.currentTarget.videoHeight;
+                      if ((Number.isFinite(d) && d > 0 && d !== durationSec) || (vw > 0 && vw !== videoDims.w)) {
+                        syncLoadedMetadata(d > 0 ? d : durationSec, vw || undefined, vh || undefined);
+                      }
+                    }}
+                    onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
+                  />
+                  {cropBoxStyle && <div className={styles.cropGuide} style={cropBoxStyle} />}
+                  {activeOverlayPreview && overlay.topText.trim() && (
+                    <div className={styles.overlayTop}>
+                      <span className={overlay.style === 'meme' ? styles.memeText : styles.cleanText}>
+                        {overlay.topText}
+                      </span>
+                    </div>
+                  )}
+                  {activeOverlayPreview && overlay.bottomText.trim() && (
+                    <div className={styles.overlayBottom}>
+                      <span className={overlay.style === 'meme' ? styles.memeText : styles.cleanText}>
+                        {overlay.bottomText}
+                      </span>
+                    </div>
+                  )}
+                  {activeOverlayPreview && overlay.cornerTag.trim() && (
+                    <div className={styles.cornerTag}>{overlay.cornerTag}</div>
+                  )}
+                </div>
               )}
             </div>
 
             <div className={styles.trimmer}>
               <div className="row wrap" style={{ justifyContent: 'space-between' }}>
-                <span className="label">Timeline selection</span>
+                <span className="label">Timeline &amp; multi-cut</span>
                 <span className="muted tabular">
-                  Selection: {formatTimestamp(selectionDuration)} / Total: {formatTimestamp(durationSec)}
+                  Kept: {formatTimestamp(activeDuration)} / Total: {formatTimestamp(durationSec)}
                 </span>
               </div>
+
+              {tab === 'edit' && segments.length > 0 && durationSec > 0 && (
+                <div className="stack" style={{ gap: 6 }}>
+                  <div className={styles.segTrack} role="group" aria-label="Clip segments (click to toggle cut or keep)">
+                    {segments.map((seg, i) => {
+                      const pct = ((seg.endSec - seg.startSec) / Math.max(0.01, durationSec)) * 100;
+                      return (
+                        <button
+                          key={seg.id}
+                          type="button"
+                          style={{ width: `${Math.max(4, pct)}%` }}
+                          className={`${styles.segBtn} ${seg.keep ? styles.segKeep : styles.segCut}`}
+                          title={`${seg.keep ? 'Keep' : 'Cut'}: ${formatTimestamp(seg.startSec)} – ${formatTimestamp(seg.endSec)} (click to toggle)`}
+                          onClick={() => setSegments((prev) => toggleSegmentKeep(prev, seg.id))}
+                        >
+                          {seg.keep ? `Clip ${i + 1}` : 'Cut'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="row wrap">
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => setSegments((prev) => splitSegmentsAt(prev, currentSec))}
+                    >
+                      Split at Playhead ({formatTimestamp(currentSec)})
+                    </button>
+                    {segments.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => setSegments(createInitialSegments(durationSec))}
+                      >
+                        Reset splits
+                      </button>
+                    )}
+                    <span className="hint">Split dead pauses and click a segment to cut it out.</span>
+                  </div>
+                </div>
+              )}
 
               <div className="grid-3">
                 <StatTile label="Playhead" value={formatTimestamp(currentSec)} />
@@ -498,25 +822,13 @@ export default function VideoGifMakerTool() {
               </div>
 
               <div className="row wrap">
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={() => applyRange(currentSec, endSec)}
-                >
+                <button type="button" className="btn sm" onClick={() => applyRange(currentSec, endSec)}>
                   Set Start = Playhead
                 </button>
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={() => applyRange(startSec, currentSec)}
-                >
+                <button type="button" className="btn sm" onClick={() => applyRange(startSec, currentSec)}>
                   Set End = Playhead
                 </button>
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={() => applyRange(0, durationSec)}
-                >
+                <button type="button" className="btn sm" onClick={() => applyRange(0, durationSec)}>
                   Reset full range
                 </button>
               </div>
@@ -525,7 +837,9 @@ export default function VideoGifMakerTool() {
             {result && (
               <div className="panel stack">
                 <div className="row wrap" style={{ justifyContent: 'space-between' }}>
-                  <strong>Output: {result.filename}</strong>
+                  <strong>
+                    {result.filename} · <span className="muted">{result.engineUsed}</span>
+                  </strong>
                   <span className="muted tabular">{formatBytes(result.blob.size)}</span>
                 </div>
                 {result.kind === 'gif' ? (
@@ -549,7 +863,7 @@ export default function VideoGifMakerTool() {
 
             {logs.length > 0 && (
               <details>
-                <summary className="muted">FFmpeg output log ({logs.length} lines)</summary>
+                <summary className="muted">Engine log ({logs.length} lines)</summary>
                 <pre className={styles.logPre}>{logs.join('\n')}</pre>
               </details>
             )}
@@ -557,34 +871,157 @@ export default function VideoGifMakerTool() {
 
           <aside className="panel stack">
             <Tabs
-              label="FFmpeg operation"
-              value={mode}
-              onChange={setMode}
+              label="Video workflow"
+              value={tab}
+              onChange={setTab}
               tabs={[
-                { id: 'trim', label: 'Trim' },
+                { id: 'edit', label: 'Edit & Trim' },
                 { id: 'audio', label: 'Audio' },
                 { id: 'convert', label: 'Convert' },
                 { id: 'gif', label: 'GIF Maker' },
               ]}
             />
 
-            {mode === 'trim' && (
+            {tab === 'edit' && (
               <div className="stack">
+                <SegmentedControl
+                  label="Output format"
+                  value={editFormat}
+                  onChange={setEditFormat}
+                  options={[
+                    { id: 'mp4', label: 'MP4' },
+                    { id: 'webm', label: 'WebM' },
+                  ]}
+                />
+
+                <SegmentedControl
+                  label="Render quality"
+                  value={editQuality}
+                  onChange={setEditQuality}
+                  options={[
+                    { id: 'high', label: 'High' },
+                    { id: 'balanced', label: 'Balanced' },
+                    { id: 'compact', label: 'Compact' },
+                  ]}
+                />
+
+                <Field label="Max resolution">
+                  {(id) => (
+                    <select
+                      id={id}
+                      className="select"
+                      value={editMaxHeight}
+                      onChange={(e) => setEditMaxHeight(e.target.value as 'original' | '1080' | '720' | '480')}
+                    >
+                      <option value="original">Original resolution</option>
+                      <option value="1080">1080p HD</option>
+                      <option value="720">720p Fast</option>
+                      <option value="480">480p Compact</option>
+                    </select>
+                  )}
+                </Field>
+
                 <label className="check">
                   <input
                     type="checkbox"
-                    checked={accurateTrim}
-                    onChange={(e) => setAccurateTrim(e.target.checked)}
+                    checked={streamCopyTrim}
+                    disabled={anyVisualEdit || editMaxHeight !== 'original'}
+                    onChange={(e) => setStreamCopyTrim(e.target.checked)}
                   />
-                  <span>Frame-accurate trim (re-encodes video; slower than stream copy)</span>
+                  <span>Instant stream copy when trimming only (no re-encode)</span>
                 </label>
-                <p className="hint">
-                  Fast Copy preserves original quality with zero re-encoding by cutting on keyframes.
-                </p>
+
+                <hr className="divider" />
+
+                <div className="panel-title">Crop &amp; aspect</div>
+                <div className={styles.chipRow}>
+                  {CROP_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`btn sm ${cropPreset === p.id ? 'primary' : ''}`}
+                      onClick={() => setCropPreset(p.id)}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                {cropPreset !== 'original' && (
+                  <>
+                    <SliderField label="Horizontal position" min={-100} max={100} value={Math.round(cropPanX * 100)} onChange={(v) => setCropPanX(v / 100)} unit="%" />
+                    <SliderField label="Vertical position" min={-100} max={100} value={Math.round(cropPanY * 100)} onChange={(v) => setCropPanY(v / 100)} unit="%" />
+                  </>
+                )}
+
+                <hr className="divider" />
+
+                <div className="panel-title">Color theme</div>
+                <div className={styles.chipRow}>
+                  {COLOR_THEMES.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className={`btn sm ${grade.themeId === t.id ? 'primary' : ''}`}
+                      onClick={() => setGrade({ ...t.grade })}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                <SliderField label="Brightness" min={-40} max={40} value={grade.brightness} onChange={(brightness) => setGrade({ ...grade, brightness })} unit="%" />
+                <SliderField label="Contrast" min={-40} max={40} value={grade.contrast} onChange={(contrast) => setGrade({ ...grade, contrast })} unit="%" />
+                <SliderField label="Saturation" min={-100} max={80} value={grade.saturation} onChange={(saturation) => setGrade({ ...grade, saturation })} unit="%" />
+                <SliderField label="Warmth" min={-40} max={40} value={grade.warmth} onChange={(warmth) => setGrade({ ...grade, warmth })} />
+
+                <hr className="divider" />
+
+                <div className="panel-title">Text &amp; meme overlay</div>
+                <SegmentedControl
+                  label="Overlay style"
+                  value={overlay.style}
+                  onChange={(style) => setOverlay({ ...overlay, style })}
+                  options={[
+                    { id: 'meme', label: 'Meme Bold' },
+                    { id: 'clean', label: 'Clean Tutorial' },
+                  ]}
+                />
+                <Field label="Top caption">
+                  {(id) => (
+                    <input
+                      id={id}
+                      className="input"
+                      placeholder="Optional top caption"
+                      value={overlay.topText}
+                      onChange={(e) => setOverlay({ ...overlay, topText: e.target.value })}
+                    />
+                  )}
+                </Field>
+                <Field label="Bottom caption">
+                  {(id) => (
+                    <input
+                      id={id}
+                      className="input"
+                      placeholder="Optional bottom caption"
+                      value={overlay.bottomText}
+                      onChange={(e) => setOverlay({ ...overlay, bottomText: e.target.value })}
+                    />
+                  )}
+                </Field>
+                <Field label="Corner label / watermark">
+                  {(id) => (
+                    <input
+                      id={id}
+                      className="input"
+                      placeholder="e.g. @channel"
+                      value={overlay.cornerTag}
+                      onChange={(e) => setOverlay({ ...overlay, cornerTag: e.target.value })}
+                    />
+                  )}
+                </Field>
               </div>
             )}
 
-            {mode === 'audio' && (
+            {tab === 'audio' && (
               <div className="stack">
                 <Field label="Audio action">
                   {(id) => (
@@ -604,19 +1041,12 @@ export default function VideoGifMakerTool() {
                   )}
                 </Field>
                 {audioAction === 'volume' && (
-                  <SliderField
-                    label="Volume offset"
-                    min={-24}
-                    max={24}
-                    value={volumeDb}
-                    onChange={setVolumeDb}
-                    unit="dB"
-                  />
+                  <SliderField label="Volume offset" min={-24} max={24} value={volumeDb} onChange={setVolumeDb} unit="dB" />
                 )}
               </div>
             )}
 
-            {mode === 'convert' && (
+            {tab === 'convert' && (
               <div className="stack">
                 <SegmentedControl
                   label="Container & codec"
@@ -645,17 +1075,11 @@ export default function VideoGifMakerTool() {
                     </select>
                   )}
                 </Field>
-                <SliderField
-                  label="CRF quality (lower = higher quality)"
-                  min={15}
-                  max={42}
-                  value={convertCrf}
-                  onChange={setConvertCrf}
-                />
+                <SliderField label="CRF quality (lower = sharper)" min={15} max={42} value={convertCrf} onChange={setConvertCrf} />
               </div>
             )}
 
-            {mode === 'gif' && (
+            {tab === 'gif' && (
               <div className="stack">
                 <SliderField label="Width" min={160} max={960} step={20} value={gifWidth} onChange={setGifWidth} unit="px" />
                 <SliderField label="Frame rate" min={5} max={25} value={gifFps} onChange={setGifFps} unit="fps" />
@@ -673,22 +1097,32 @@ export default function VideoGifMakerTool() {
                     </select>
                   )}
                 </Field>
-                <SliderField
-                  label="Loop count (0 = infinite)"
-                  min={0}
-                  max={10}
-                  value={gifLoop}
-                  onChange={setGifLoop}
-                />
+                <SliderField label="Loop count (0 = infinite)" min={0} max={10} value={gifLoop} onChange={setGifLoop} />
               </div>
             )}
 
-            <div className={styles.estimateBox}>
-              <span className="muted">Estimated output</span>
-              <strong className="tabular">{formatBytes(estimatedBytes)}</strong>
+            <div className={styles.telemetryBox}>
+              <div className={styles.telemetryCell}>
+                <span className={styles.telemetryLabel}>Active engine</span>
+                <strong>{mergedKept.length > 1 && tab === 'edit' ? 'FFmpeg WASM (multi-cut)' : renderEstimate.engineLabel}</strong>
+              </div>
+              <div className={styles.telemetryCell}>
+                <span className={styles.telemetryLabel}>Est. RAM</span>
+                <strong className="tabular">~{renderEstimate.estimatedRamMb} MB</strong>
+              </div>
+              <div className={styles.telemetryCell}>
+                <span className={styles.telemetryLabel}>Est. render time</span>
+                <strong className="tabular">
+                  {formatDurationShort(renderEstimate.minSeconds)}–{formatDurationShort(renderEstimate.maxSeconds)} ({renderEstimate.realtimeFactor}×)
+                </strong>
+              </div>
+              <div className={styles.telemetryCell}>
+                <span className={styles.telemetryLabel}>Est. output size</span>
+                <strong className="tabular">{formatBytes(estimatedBytes)}</strong>
+              </div>
             </div>
 
-            {mode === 'gif' && estimatedBytes > 10 * 1024 * 1024 && (
+            {tab === 'gif' && estimatedBytes > 10 * 1024 * 1024 && (
               <Banner kind="warn">
                 <span>Estimated GIF exceeds 10 MB.</span>
                 <button
@@ -700,7 +1134,7 @@ export default function VideoGifMakerTool() {
                     setGifFps(12);
                   }}
                 >
-                  Suggest settings (480px · 12 fps)
+                  Suggest 480px · 12 fps
                 </button>
               </Banner>
             )}
@@ -711,7 +1145,7 @@ export default function VideoGifMakerTool() {
               disabled={progress !== null}
               onClick={() => void handleRun()}
             >
-              {progress !== null ? 'Processing…' : `Run ${mode.toUpperCase()}`}
+              {progress !== null ? 'Rendering…' : tab === 'edit' ? `Export ${editFormat.toUpperCase()}` : `Run ${tab.toUpperCase()}`}
             </button>
           </aside>
         </div>

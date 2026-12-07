@@ -1,11 +1,70 @@
 .workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-columns: minmax(0, 1fr) 360px;
   gap: 16px;
   align-items: start;
 }
 
+.perfStrip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.perfCard {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.perfCard:hover:not(:disabled) {
+  border-color: var(--fg);
+}
+
+.perfCard[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.perfCard:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.perfHead {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.perfBadge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 99px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+.perfHint {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
 .mediaWrap {
+  position: relative;
   background: #0b0e17;
   border-radius: var(--radius);
   border: 1.5px solid var(--line);
@@ -15,11 +74,124 @@
   min-height: 240px;
 }
 
+.mediaStage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+}
+
 .mediaEl {
   display: block;
   width: 100%;
   max-height: 54vh;
   object-fit: contain;
+}
+
+.cropGuide {
+  position: absolute;
+  border: 2px dashed #60a5fa;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.42);
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.overlayTop,
+.overlayBottom {
+  position: absolute;
+  left: 5%;
+  right: 5%;
+  text-align: center;
+  pointer-events: none;
+  line-height: 1.15;
+  word-break: break-word;
+}
+
+.overlayTop {
+  top: 5%;
+}
+
+.overlayBottom {
+  bottom: 5%;
+}
+
+.memeText {
+  font-family: Impact, 'Arial Black', system-ui, sans-serif;
+  font-weight: 900;
+  font-size: clamp(16px, 2.8vw, 28px);
+  color: #ffffff;
+  text-transform: uppercase;
+  text-shadow:
+    -2px -2px 0 #000,
+    2px -2px 0 #000,
+    -2px 2px 0 #000,
+    2px 2px 0 #000,
+    0 2px 4px rgba(0, 0, 0, 0.75);
+}
+
+.cleanText {
+  display: inline-block;
+  font-weight: 700;
+  font-size: clamp(13px, 1.8vw, 18px);
+  color: #ffffff;
+  background: rgba(15, 23, 42, 0.8);
+  padding: 5px 12px;
+  border-radius: 8px;
+}
+
+.cornerTag {
+  position: absolute;
+  top: 4%;
+  right: 4%;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.58);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.segTrack {
+  display: flex;
+  width: 100%;
+  min-height: 36px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+}
+
+.segBtn {
+  border: 0;
+  border-right: 1px solid rgba(255, 255, 255, 0.25);
+  padding: 4px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.segBtn:last-child {
+  border-right: 0;
+}
+
+.segKeep {
+  background: #16a34a;
+  color: #ffffff;
+}
+
+.segCut {
+  background: repeating-linear-gradient(
+    -45deg,
+    #cbd5e1,
+    #cbd5e1 6px,
+    #94a3b8 6px,
+    #94a3b8 12px
+  );
+  color: #0f172a;
 }
 
 .trimmer {
@@ -38,15 +210,32 @@
   gap: 10px;
 }
 
-.estimateBox {
+.chipRow {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.telemetryBox {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: 10px;
   border: 1.5px solid var(--line);
   background: var(--bg);
+  font-size: 12px;
+}
+
+.telemetryCell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.telemetryLabel {
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .logPre {
@@ -63,8 +252,11 @@
   word-break: break-word;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .perfStrip {
     grid-template-columns: minmax(0, 1fr);
   }
 }

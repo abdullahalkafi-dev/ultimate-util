@@ -1,13 +1,14 @@
-# F-011 — Video Trimmer & GIF Maker
+# F-011 — Video Editor, Trimmer & GIF Maker
 
-Status: shipped (local FFmpeg single-thread WASM processing).
+Status: shipped (hybrid GPU-first WebCodecs + FFmpeg WASM fallback, client-side only).
 
 ## Architecture notes
-- Loads `@ffmpeg/core` single-thread assets directly from self-hosted `/vendor/ffmpeg/ffmpeg-core.js` and `/vendor/ffmpeg/ffmpeg-core.wasm` (zero CDN requests).
-- Cross-origin isolation (`Cross-Origin-Opener-Policy: same-origin` + `Cross-Origin-Embedder-Policy: require-corp`) is configured on `/tools/video-gif-maker` in `frontend/next.config.ts`.
-- Cancellation terminates the active `@ffmpeg/ffmpeg` worker cleanly via `terminateFfmpeg()`.
+- **Hardware-aware Performance Modes (`hardware.ts`):** Probes WebCodecs (`VideoEncoder.isConfigSupported` with `hardwareAcceleration: 'prefer-hardware'`), `WebGL2`, `WebGPU`, `navigator.hardwareConcurrency`, and `navigator.deviceMemory` (browsers cap `deviceMemory` at `8` GB and omit it on Firefox/Safari).
+  - Mobile devices and `<=4 GB` RAM browsers lock **Balanced** and **Turbo** so only **Eco (Low RAM)** stays enabled.
+  - High-spec desktops (`>=8 GB` RAM or unthrottled desktop + `>=8` threads + WebCodecs) unlock **Turbo (Super Power)** alongside **Eco** and **Balanced**.
+- **Video Edit & Trim (`webcodecsEngine.ts` + `mediabunny`):** Single-range edits, spatial crop presets (`16:9`, `9:16`, `1:1`, `4:5`), color themes/grades, meme/tutorial overlays, and stream-copy trims run hardware-first through WebCodecs with live rolling ETA.
+- **FFmpeg WASM fallback (`ffmpegClient.ts` + `args.ts`):** Serves the unbundled worker from `/vendor/ffmpeg/worker/worker.js` and single-thread `/vendor/ffmpeg/ffmpeg-core.wasm` for GIF palette generation, audio extraction/loudness normalization, multi-segment timeline concat cuts, and browsers lacking WebCodecs codecs.
 
-## Known gaps vs full `docs/features/media/video-gif-maker.md`
-- Timeline range editing uses accessible dual sliders, `MM:SS.mmm` numeric/text inputs, and playhead snap buttons rather than a custom draggable dual-thumb visual scrubber canvas with waveform/filmstrip thumbnails.
-- Single-thread WASM `libvpx` / `libx264` encoding is CPU-bound in the browser; large >300 MB source files trigger a memory warning because Emscripten WASM linear memory is capped at ~2 GB (stream-copy trim remains fast).
-- Audio-only merge/replace track workflow is omitted in favor of mute, extract (`mp3` / `wav` / `m4a`), `loudnorm`, and dB volume adjustments.
+## Known gaps
+- Discontinuous multi-segment cuts (`Split at Playhead` with removed middle sections) and burned-in meme overlays in that multi-cut FFmpeg fallback path fall back to FFmpeg CPU `eq` / `crop` / `concat` (text overlay burn-in runs on the WebCodecs single-range canvas pass).
+- Browsers do not expose exact live free RAM; `deviceMemory` buckets are used safely as a guardrail.

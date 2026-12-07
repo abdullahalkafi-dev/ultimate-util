@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { buildAudioArgs, buildConvertArgs, buildGifArgs, buildTrimArgs } from './args';
+import { buildAudioArgs, buildConvertArgs, buildFfmpegEditArgs, buildGifArgs, buildTrimArgs } from './args';
+import { classifyHardware, computeLiveEta, estimateRenderPlan, formatDurationShort } from './hardware';
+import {
+  buildCanvasFilterString,
+  computeCropRect,
+  createInitialSegments,
+  DEFAULT_COLOR_GRADE,
+  EMPTY_OVERLAY,
+  keptDuration,
+  keptSegments,
+  splitSegmentsAt,
+  toggleSegmentKeep,
+} from './themes';
 import { clampRange, estimateOutputBytes, formatTimestamp, parseTimestamp } from './time';
 
 describe('video-gif-maker time & range helpers', () => {
@@ -100,5 +112,151 @@ describe('video-gif-maker FFmpeg command builders', () => {
     expect(gif[gif.indexOf('-filter_complex') + 1]).toContain('palettegen');
     expect(gif[gif.indexOf('-filter_complex') + 1]).toContain('paletteuse=dither=bayer');
     expect(gif).toContain('clip.gif');
+  });
+
+  it('builds FFmpeg fallback edit args for multi-segment concat, crop, and color grade', () => {
+    let segs = createInitialSegments(30);
+    segs = splitSegmentsAt(segs, 10);
+    segs = splitSegmentsAt(segs, 20);
+    const middleId = segs[1]!.id;
+    segs = toggleSegmentKeep(segs, middleId);
+    const args = buildFfmpegEditArgs({
+      inputName: 'in.mp4',
+      outputName: 'edited.mp4',
+      segments: segs,
+      crop: { x: 100, y: 0, w: 608, h: 1080 },
+      grade: { themeId: 'cinematic-warm', brightness: 10, contrast: 20, saturation: -10, warmth: 20 },
+      maxHeight: 720,
+      format: 'mp4',
+    });
+    const fc = args[args.indexOf('-filter_complex') + 1];
+    expect(fc).toContain('concat=n=2:v=1:a=1');
+    expect(fc).toContain('crop=608:1080:100:0');
+    expect(fc).toContain('eq=');
+  });
+});
+
+describe('hardware gating & performance estimation', () => {
+  it('locks Balanced & Turbo on 4 GB RAM or mobile browsers and unlocks Turbo on 8+ GB GPU desktops', () => {
+    const lowRam = classifyHardware({
+      hasWebCodecs: true,
+      hasHardwareEncode: true,
+      hasWebGpu: false,
+      hasWebGl2: true,
+      cores: 4,
+      deviceMemoryGb: 4,
+      isMobile: false,
+    });
+    expect(lowRam.availableModes).toEqual(['eco']);
+    expect(lowRam.recommendedMode).toBe('eco');
+    expect(lowRam.lockedReasons.turbo).toBeTruthy();
+
+    const phone = classifyHardware({
+      hasWebCodecs: true,
+      hasHardwareEncode: true,
+      hasWebGpu: true,
+      hasWebGl2: true,
+      cores: 8,
+      deviceMemoryGb: 8,
+      isMobile: true,
+    });
+    expect(phone.availableModes).toEqual(['eco']);
+
+    const powerhouse = classifyHardware({
+      hasWebCodecs: true,
+      hasHardwareEncode: true,
+      hasWebGpu: true,
+      hasWebGl2: true,
+      cores: 16,
+      deviceMemoryGb: 8,
+      isMobile: false,
+    });
+    expect(powerhouse.preferredEngine).toBe('webcodecs-gpu');
+    expect(powerhouse.availableModes).toEqual(['eco', 'balanced', 'turbo']);
+    expect(powerhouse.recommendedMode).toBe('turbo');
+  });
+
+  it('estimates RAM & render duration across stream copy and GPU/CPU modes and tracks live ETA', () => {
+    const gpuProfile = classifyHardware({
+      hasWebCodecs: true,
+      hasHardwareEncode: true,
+      hasWebGpu: true,
+      hasWebGl2: true,
+      cores: 12,
+      deviceMemoryGb: 8,
+      isMobile: false,
+    });
+    const copyEst = estimateRenderPlan({
+      mode: 'turbo',
+      durationSec: 600,
+      width: 1920,
+      height: 1080,
+      hasFilters: false,
+      isStreamCopy: true,
+      profile: gpuProfile,
+    });
+    expect(copyEst.estimatedRamMb).toBeLessThan(150);
+
+    const turboEst = estimateRenderPlan({
+      mode: 'turbo',
+      durationSec: 600,
+      width: 1920,
+      height: 1080,
+      hasFilters: true,
+      isStreamCopy: false,
+      profile: gpuProfile,
+    });
+    const ecoEst = estimateRenderPlan({
+      mode: 'eco',
+      durationSec: 600,
+      width: 1920,
+      height: 1080,
+      hasFilters: true,
+      isStreamCopy: false,
+      profile: gpuProfile,
+    });
+    expect(turboEst.estimatedRamMb).toBeGreaterThan(ecoEst.estimatedRamMb);
+    expect(turboEst.minSeconds).toBeLessThan(ecoEst.minSeconds);
+
+    expect(computeLiveEta(25, 10)).toEqual({ etaSeconds: 30, speedLabel: '25%' });
+    expect(computeLiveEta(1, 0.2)).toBeNull();
+    expect(formatDurationShort(85)).toBe('1m 25s');
+  });
+});
+
+describe('video crop, timeline segments & themes', () => {
+  it('computes even-pixel clamped crop rectangles for aspect presets', () => {
+    const portrait = computeCropRect(1920, 1080, '9:16', 0, 0);
+    expect(portrait.w % 2).toBe(0);
+    expect(portrait.h % 2).toBe(0);
+    expect(portrait.h).toBe(1080);
+    expect(portrait.w).toBeCloseTo(608, -1);
+
+    const panned = computeCropRect(1920, 1080, '1:1', 1, 0);
+    expect(panned.x + panned.w).toBeLessThanOrEqual(1920);
+  });
+
+  it('splits and toggles clip segments while keeping at least one kept segment', () => {
+    let segs = createInitialSegments(20);
+    segs = splitSegmentsAt(segs, 6);
+    segs = splitSegmentsAt(segs, 12);
+    expect(segs).toHaveLength(3);
+    segs = toggleSegmentKeep(segs, segs[1]!.id);
+    expect(keptSegments(segs)).toHaveLength(2);
+    expect(keptDuration(segs)).toBeCloseTo(14);
+
+    // Turning off last remaining segment should keep one active
+    segs = toggleSegmentKeep(segs, segs[0]!.id);
+    expect(keptSegments(segs)).toHaveLength(1);
+    segs = toggleSegmentKeep(segs, segs[2]!.id);
+    expect(keptSegments(segs)).toHaveLength(1);
+  });
+
+  it('builds CSS/Canvas filter strings for color themes', () => {
+    expect(buildCanvasFilterString(DEFAULT_COLOR_GRADE)).toBe('none');
+    expect(
+      buildCanvasFilterString({ themeId: 'vibrant-meme', brightness: 6, contrast: 18, saturation: 36, warmth: 6 }),
+    ).toContain('saturate(136%)');
+    expect(EMPTY_OVERLAY.topText).toBe('');
   });
 });
