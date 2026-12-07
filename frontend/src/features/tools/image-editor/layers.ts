@@ -18,6 +18,7 @@ export interface ImageLayer extends Base { kind: 'image'; bitmapId: string; w: n
 export interface TextLayer extends Base {
   kind: 'text'; text: string; fontSize: number; color: string; fontFamily: string;
   bold: boolean; italic: boolean; align: 'left' | 'center' | 'right'; rtl: boolean;
+  strokeColor?: string; strokeWidth?: number; uppercase?: boolean;
 }
 export interface ShapeLayer extends Base {
   kind: 'shape'; shape: 'rect' | 'ellipse' | 'line' | 'arrow';

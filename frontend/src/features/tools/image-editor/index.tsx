@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import { Banner, ConfirmDialog, DropZone, Field, ProgressBar, SegmentedControl, SliderField, Tabs, useToast } from '@/components/ui';
 import { downloadBlob, downloadText, formatBytes, outputName, readFirstBytes, sniffType } from '@/lib/files';
-import { autoLevels, defaultParams, FILTERS, type AdjustParams } from './adjust';
+import { autoLevels, defaultParams, FILTERS, PHOTO_THEMES, type AdjustParams } from './adjust';
 import { ASPECT_PRESETS, applyRatio, centeredRect, clampRect, exceedsCanvasLimit, fitToPixelBudget, previewScale, rectFromDrag, resizeDims, type Rect } from './crop';
 import { CurvesEditor } from './CurvesEditor';
+import { encodeFramesToGif, renderCanvasForGif } from './gifMaker';
 import { canRedo, canUndo, createHistory, current, jump, push, redo, undo, type History } from './history';
 import {
   addLayer, baseLayer, BLENDS, duplicateLayer, emptyDoc, findLayer, hitTest, layerBounds, nudgeLayer, removeLayer, reorderLayer, totalImagePixels, updateLayer,
@@ -17,7 +18,7 @@ import { minBlock, minBlurRadius, type RedactKind } from './redact';
 import { canvasToBlob, canvasToDataUrl, decodeToCanvas, loadDataUrl, makeCanvas, renderDoc, type Bitmaps } from './render';
 import styles from './styles.module.css';
 
-type Mode = 'basic' | 'advanced' | 'annotate';
+type Mode = 'basic' | 'advanced' | 'annotate' | 'meme';
 type Tool = 'select' | 'crop' | 'text' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'pen' | 'highlight' | 'eraser' | 'redact' | 'step';
 type BasicTab = 'crop' | 'rotate' | 'resize' | 'adjust' | 'filters';
 type Format = 'png' | 'jpeg' | 'webp';
@@ -30,9 +31,11 @@ const TOOLS: Record<Mode, Tool[]> = {
   basic: ['crop'],
   advanced: ['select', 'crop', 'text', 'rect', 'ellipse', 'line', 'arrow', 'pen', 'highlight', 'eraser', 'redact', 'step'],
   annotate: ['select', 'arrow', 'rect', 'step', 'text', 'highlight', 'redact'],
+  meme: ['select', 'text'],
 };
 const FONTS = [
   { id: 'system-ui, sans-serif', label: 'System sans' },
+  { id: 'Impact, Haettenschweiler, "Arial Narrow Bold", sans-serif', label: 'Impact (Meme)' },
   { id: 'Georgia, serif', label: 'Serif' },
   { id: 'ui-monospace, Menlo, Consolas, monospace', label: 'Monospace' },
 ];
@@ -87,6 +90,14 @@ export default function ImageEditor() {
   const [blank, setBlank] = useState({ w: 1280, h: 720, bg: '#ffffff' });
   const [confirmFlatten, setConfirmFlatten] = useState(false);
   const [pendingReplace, setPendingReplace] = useState<(() => void) | null>(null);
+  const [memeTop, setMemeTop] = useState('');
+  const [memeBottom, setMemeBottom] = useState('');
+  const [memeHeader, setMemeHeader] = useState('');
+  const [gifFrames, setGifFrames] = useState<{ id: string; label: string; canvas: HTMLCanvasElement; previewUrl: string }[]>([]);
+  const [gifDelayMs, setGifDelayMs] = useState(350);
+  const [gifWidthPx, setGifWidthPx] = useState(480);
+  const [gifOutputUrl, setGifOutputUrl] = useState<string | null>(null);
+  const gifFramesInput = useRef<HTMLInputElement>(null);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -867,10 +878,13 @@ export default function ImageEditor() {
           <SliderField label="Font size" value={selected.fontSize} onChange={(v) => patchLayer(selected.id, { fontSize: v })} min={8} max={400} unit="px" />
           <div className="row">
             <Field label="Color">{(id) => <input id={id} className={styles.swatch} type="color" value={selected.color} onChange={(e) => patchLayer(selected.id, { color: e.target.value })} />}</Field>
+            <Field label="Outline">{(id) => <input id={id} className={styles.swatch} type="color" value={selected.strokeColor ?? '#000000'} onChange={(e) => patchLayer(selected.id, { strokeColor: e.target.value })} />}</Field>
             <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={selected.bold} onChange={(e) => patchLayer(selected.id, { bold: e.target.checked })} /> Bold</label>
             <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={selected.italic} onChange={(e) => patchLayer(selected.id, { italic: e.target.checked })} /> Italic</label>
+            <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={Boolean(selected.uppercase)} onChange={(e) => patchLayer(selected.id, { uppercase: e.target.checked })} /> CAPS</label>
             <label className="row" style={{ gap: 6 }}><input type="checkbox" checked={selected.rtl} onChange={(e) => patchLayer(selected.id, { rtl: e.target.checked })} /> Right to left</label>
           </div>
+          <SliderField label="Outline width" value={selected.strokeWidth ?? 0} onChange={(v) => patchLayer(selected.id, { strokeWidth: v })} min={0} max={24} unit="px" />
           <p className="hint" style={{ margin: 0 }}>Uses system fonts. If a glyph is missing on your device it will show as a box.</p>
         </>
       )}
@@ -964,9 +978,207 @@ export default function ImageEditor() {
     </div>
   );
 
+  const applyMemeCaptions = () => {
+    if (!base) return;
+    const fontSz = Math.max(24, Math.round(Math.min(base.width, base.height) * 0.085));
+    const outlineW = Math.max(3, Math.round(fontSz * 0.12));
+    const impactFont = FONTS[1]!.id;
+    let next = base;
+    if (memeTop.trim()) {
+      const layer: TextLayer = {
+        ...baseLayer('Meme top', Math.round(base.width / 2), Math.round(base.height * 0.04)),
+        kind: 'text',
+        text: memeTop.trim(),
+        fontSize: fontSz,
+        color: '#ffffff',
+        strokeColor: '#000000',
+        strokeWidth: outlineW,
+        uppercase: true,
+        fontFamily: impactFont,
+        bold: true,
+        italic: false,
+        align: 'center',
+        rtl: false,
+      };
+      next = addLayer(next, layer);
+    }
+    if (memeBottom.trim()) {
+      const lines = memeBottom.trim().split('\n').length;
+      const y = Math.max(10, Math.round(base.height * 0.96 - lines * fontSz * 1.25));
+      const layer: TextLayer = {
+        ...baseLayer('Meme bottom', Math.round(base.width / 2), y),
+        kind: 'text',
+        text: memeBottom.trim(),
+        fontSize: fontSz,
+        color: '#ffffff',
+        strokeColor: '#000000',
+        strokeWidth: outlineW,
+        uppercase: true,
+        fontFamily: impactFont,
+        bold: true,
+        italic: false,
+        align: 'center',
+        rtl: false,
+      };
+      next = addLayer(next, layer);
+    }
+    if (next !== base) {
+      commit(next, 'Add meme captions');
+      toast('Added meme captions. Drag or edit them in Move tool.', 'success');
+    }
+  };
+
+  const addWhiteCaptionBar = () => {
+    if (!base || !memeHeader.trim()) return;
+    const text = memeHeader.trim();
+    const fontSz = Math.max(20, Math.round(base.width * 0.045));
+    const padY = Math.round(fontSz * 0.6);
+    const barH = Math.round(fontSz * 1.35 + padY * 2);
+    const flatSrc = flatten(base, bitmaps.current);
+    const out = makeCanvas(base.width, base.height + barH);
+    const ctx = out.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, out.width, barH);
+    ctx.fillStyle = '#0f172a';
+    ctx.font = `700 ${fontSz}px system-ui, sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, Math.round(out.width * 0.04), barH / 2, out.width * 0.92);
+    ctx.drawImage(flatSrc, 0, barH);
+    commit(docFromCanvas(out, bitmaps.current, 'Photo with bar'), 'Add caption bar');
+    setMemeHeader('');
+  };
+
+  const addGifFrameFromCanvas = () => {
+    if (!base) return;
+    const flat = flatten(base, bitmaps.current, previewScale(base.width, base.height, gifWidthPx));
+    const url = canvasToDataUrl(flat);
+    setGifFrames((prev) => [...prev, { id: `gf-${Date.now()}-${prev.length}`, label: `Frame ${prev.length + 1}`, canvas: flat, previewUrl: url }]);
+    toast('Captured current canvas as GIF frame.');
+  };
+
+  const addGifFrameFiles = async (files: FileList | null) => {
+    if (!files?.length) return;
+    const added: { id: string; label: string; canvas: HTMLCanvasElement; previewUrl: string }[] = [];
+    for (const f of Array.from(files)) {
+      try {
+        const t = sniffType(await readFirstBytes(f));
+        const c = await decodeToCanvas(f, t === 'svg');
+        added.push({ id: `gf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, label: f.name, canvas: c, previewUrl: canvasToDataUrl(c) });
+      } catch {
+        // skip unsupported file
+      }
+    }
+    if (added.length) setGifFrames((prev) => [...prev, ...added]);
+  };
+
+  const buildPhotoGif = () => {
+    if (gifFrames.length === 0) return;
+    try {
+      const first = gifFrames[0]!.canvas;
+      const w = Math.max(40, Math.min(960, gifWidthPx)) & ~1;
+      const h = Math.max(40, Math.round((w * first.height) / Math.max(1, first.width))) & ~1;
+      const inputs = gifFrames.map((fr) => ({
+        width: w,
+        height: h,
+        rgba: renderCanvasForGif(fr.canvas, w, h),
+        delayMs: gifDelayMs,
+      }));
+      const bytes = encodeFramesToGif(inputs, 0);
+      const blob = new Blob([bytes.slice().buffer], { type: 'image/gif' });
+      if (gifOutputUrl) URL.revokeObjectURL(gifOutputUrl);
+      const url = URL.createObjectURL(blob);
+      setGifOutputUrl(url);
+      toast(`Animated GIF ready (${formatBytes(blob.size)})`, 'success');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not encode animated GIF.');
+    }
+  };
+
+  const memePanel = (
+    <div className="stack">
+      <div className="panel stack">
+        <h2 className="panel-title">Quick meme captions</h2>
+        <Field label="Top text">{(id) => <input id={id} className="input" placeholder="TOP TEXT" value={memeTop} onChange={(e) => setMemeTop(e.target.value)} />}</Field>
+        <Field label="Bottom text">{(id) => <input id={id} className="input" placeholder="BOTTOM TEXT" value={memeBottom} onChange={(e) => setMemeBottom(e.target.value)} />}</Field>
+        <button type="button" className="btn primary" disabled={!memeTop.trim() && !memeBottom.trim()} onClick={applyMemeCaptions}>Add outlined meme text</button>
+        <hr className="divider" />
+        <Field label="Modern white header bar">{(id) => <input id={id} className="input" placeholder="When the tutorial finally renders in 15s…" value={memeHeader} onChange={(e) => setMemeHeader(e.target.value)} />}</Field>
+        <button type="button" className="btn sm" disabled={!memeHeader.trim()} onClick={addWhiteCaptionBar}>Prepend header bar</button>
+      </div>
+
+      <div className="panel stack">
+        <h2 className="panel-title">Color themes &amp; social crop</h2>
+        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+          {PHOTO_THEMES.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className="btn sm"
+              onClick={() => setBasicAdjust({ ...defaultParams(), ...t.patch })}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+          {ASPECT_PRESETS.filter((p) => ['1:1', '4:5', '16:9', '9:16'].includes(p.id)).map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              className="btn sm"
+              onClick={() => {
+                if (!p.ratio) return;
+                const r = centeredRect(p.ratio, base.width, base.height);
+                geometry(`Crop ${p.label}`, (src) => cropCanvas(src, r));
+              }}
+            >
+              Crop {p.id}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="panel stack">
+        <h2 className="panel-title">Photo → Animated GIF</h2>
+        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+          <button type="button" className="btn sm" onClick={addGifFrameFromCanvas}>Capture current photo</button>
+          <button type="button" className="btn sm" onClick={() => gifFramesInput.current?.click()}>Add photos…</button>
+          <input ref={gifFramesInput} type="file" multiple accept="image/*" hidden onChange={(e) => { void addGifFrameFiles(e.target.files); e.target.value = ''; }} />
+        </div>
+        {gifFrames.length > 0 && (
+          <div className="stack" style={{ gap: 6 }}>
+            {gifFrames.map((fr, idx) => (
+              <div key={fr.id} className="row" style={{ justifyContent: 'space-between', fontSize: 12 }}>
+                <span className="name">{idx + 1}. {fr.label}</span>
+                <button type="button" className="btn sm" onClick={() => setGifFrames((p) => p.filter((x) => x.id !== fr.id))}>Remove</button>
+              </div>
+            ))}
+            <SliderField label="Frame delay" value={gifDelayMs} onChange={setGifDelayMs} min={80} max={2000} step={20} unit="ms" />
+            <SliderField label="GIF width" value={gifWidthPx} onChange={setGifWidthPx} min={200} max={800} step={20} unit="px" />
+            <button type="button" className="btn primary" onClick={buildPhotoGif}>Build Animated GIF ({gifFrames.length} frames)</button>
+          </div>
+        )}
+        {gifOutputUrl && (
+          <div className="stack" style={{ gap: 8 }}>
+            <img src={gifOutputUrl} alt="Animated GIF preview" style={{ maxWidth: '100%', borderRadius: 8 }} />
+            <a className="btn sm primary" href={gifOutputUrl} download={`${name || 'photo'}-animated.gif`}>Download .gif</a>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
   const side = (
     <div className={styles.side}>
       {mode === 'basic' && basicPanel}
+      {mode === 'meme' && (
+        <>
+          {memePanel}
+          {propsPanel}
+        </>
+      )}
       {mode === 'advanced' && (
         <>
           {showCrop && cropPanel}
@@ -991,7 +1203,7 @@ export default function ImageEditor() {
   return (
     <div className="stack" style={{ gap: 12 }}>
       <div className="row" style={{ justifyContent: 'space-between' }}>
-        <SegmentedControl<Mode> label="Editor mode" value={mode} onChange={switchMode} options={[{ id: 'basic', label: 'Basic' }, { id: 'advanced', label: 'Advanced' }, { id: 'annotate', label: 'Annotate' }]} />
+        <SegmentedControl<Mode> label="Editor mode" value={mode} onChange={switchMode} options={[{ id: 'basic', label: 'Basic' }, { id: 'meme', label: 'Meme & GIF' }, { id: 'advanced', label: 'Advanced' }, { id: 'annotate', label: 'Annotate' }]} />
         <div className="row">
           <button type="button" className="btn sm" onClick={doUndo} disabled={!canUndo(hist)} aria-label="Undo">Undo</button>
           <button type="button" className="btn sm" onClick={doRedo} disabled={!canRedo(hist)} aria-label="Redo">Redo</button>

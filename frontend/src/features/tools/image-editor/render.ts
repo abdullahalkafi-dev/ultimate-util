@@ -45,7 +45,18 @@ function drawLayer(ctx: CanvasRenderingContext2D, l: Layer, bitmaps: Bitmaps, s:
       ctx.textBaseline = 'top';
       ctx.direction = l.rtl ? 'rtl' : 'ltr';
       ctx.textAlign = l.align;
-      l.text.split('\n').forEach((line, i) => ctx.fillText(line, 0, i * l.fontSize * 1.25 * s));
+      const lines = (l.uppercase ? l.text.toUpperCase() : l.text).split('\n');
+      const sw = (l.strokeWidth ?? 0) * s;
+      lines.forEach((line, i) => {
+        const y = i * l.fontSize * 1.25 * s;
+        if (sw > 0) {
+          ctx.lineJoin = 'round';
+          ctx.strokeStyle = l.strokeColor ?? '#000000';
+          ctx.lineWidth = sw;
+          ctx.strokeText(line, 0, y);
+        }
+        ctx.fillText(line, 0, y);
+      });
       break;
     }
     case 'shape': {

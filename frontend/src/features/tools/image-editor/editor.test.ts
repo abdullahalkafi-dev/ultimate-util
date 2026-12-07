@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { applyAdjust, autoLevels, curveLut, defaultParams, isIdentity, toneLut } from './adjust';
+import { applyAdjust, autoLevels, curveLut, defaultParams, isIdentity, PHOTO_THEMES, toneLut } from './adjust';
 import { applyRatio, centeredRect, clampRect, fitToPixelBudget, rectFromDrag, resizeDims } from './crop';
+import { encodeFramesToGif } from './gifMaker';
 import { canRedo, canUndo, createHistory, current, jump, push, redo, undo } from './history';
 import { addLayer, baseLayer, duplicateLayer, emptyDoc, hitTest, MAX_LAYERS, nudgeLayer, removeLayer, reorderLayer, updateLayer, type Doc, type ShapeLayer } from './layers';
 import { parseProject, ProjectError, serializeProject, PROJECT_VERSION } from './project';
@@ -213,5 +214,23 @@ describe('project files', () => {
     expect(() => parseProject('nope')).toThrow(ProjectError);
     expect(() => parseProject('{"kind":"x"}')).toThrow(ProjectError);
     expect(() => parseProject(JSON.stringify({ ...text, images: {} }))).toThrow(/missing the pixels/);
+  });
+});
+
+describe('meme themes & animated photo GIFs', () => {
+  it('exposes curated color themes and encodes multi-frame GIF89a output', () => {
+    expect(PHOTO_THEMES.length).toBeGreaterThanOrEqual(5);
+    const frameA = new Uint8ClampedArray(4 * 4 * 4).fill(255);
+    const frameB = new Uint8ClampedArray(4 * 4 * 4);
+    for (let i = 0; i < frameB.length; i += 4) {
+      frameB[i] = 30; frameB[i + 1] = 80; frameB[i + 2] = 220; frameB[i + 3] = 255;
+    }
+    const gif = encodeFramesToGif([
+      { width: 4, height: 4, rgba: frameA, delayMs: 250 },
+      { width: 4, height: 4, rgba: frameB, delayMs: 250 },
+    ]);
+    const header = String.fromCharCode(...gif.slice(0, 6));
+    expect(header).toBe('GIF89a');
+    expect(gif.length).toBeGreaterThan(30);
   });
 });

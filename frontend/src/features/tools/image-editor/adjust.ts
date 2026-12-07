@@ -32,6 +32,16 @@ export const FILTERS: { id: FilterId; label: string }[] = [
   { id: 'vivid', label: 'Vivid' }, { id: 'fade', label: 'Fade' }, { id: 'noir', label: 'Noir' }, { id: 'invert', label: 'Invert' },
 ];
 
+export const PHOTO_THEMES: { id: string; label: string; patch: Partial<AdjustParams> }[] = [
+  { id: 'original', label: 'Original', patch: { brightness: 0, contrast: 0, saturation: 0, warmth: 0, filter: 'none', filterAmount: 100 } },
+  { id: 'clean', label: 'Clean Bright', patch: { brightness: 8, contrast: 14, saturation: 10, warmth: -4, filter: 'none' } },
+  { id: 'cinematic', label: 'Cinematic Warm', patch: { brightness: 2, contrast: 18, saturation: -8, warmth: 24, filter: 'warm', filterAmount: 45 } },
+  { id: 'meme-pop', label: 'Vibrant Meme', patch: { brightness: 6, contrast: 20, saturation: 35, warmth: 5, filter: 'vivid', filterAmount: 65 } },
+  { id: 'cool-tech', label: 'Cool Tech', patch: { brightness: 4, contrast: 12, saturation: 8, warmth: -22, filter: 'cool', filterAmount: 55 } },
+  { id: 'moody-noir', label: 'Noir', patch: { brightness: 0, contrast: 25, saturation: -100, warmth: 0, filter: 'noir', filterAmount: 80 } },
+  { id: 'soft-vintage', label: 'Soft Vintage', patch: { brightness: 4, contrast: -8, saturation: -12, warmth: 14, filter: 'vintage', filterAmount: 75 } },
+];
+
 export function isIdentity(p: AdjustParams): boolean {
   const curveFlat = p.curve.length === 2 && p.curve[0]?.x === 0 && p.curve[0]?.y === 0 && p.curve[1]?.x === 255 && p.curve[1]?.y === 255;
   return (
