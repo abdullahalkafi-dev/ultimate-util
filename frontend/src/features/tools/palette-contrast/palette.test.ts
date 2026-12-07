@@ -196,10 +196,14 @@ describe('exports', () => {
       expect(Object.keys(module.exports.theme.extend.colors)).toHaveLength(4);
     }
   });
-  it('tailwind v4 emits an @theme block, with shade scales on request', () => {
-    expect(exportPalette(colors, 'tailwind4')).toContain('--color-brand: #3a7bd5;');
+  it('tailwind v4 emits an @theme block without doubling --color- prefixes', () => {
+    const t4 = exportPalette(colors, 'tailwind4');
+    expect(t4).toContain('--color-brand: #3a7bd5;');
+    expect(t4).toContain('--color-3: #00ff00;');
+    expect(t4).not.toContain('--color-color-3');
     const shaded = exportPalette(colors, 'tailwind4', { shades: true });
     expect(shaded).toContain('--color-brand-500: #3a7bd5;');
+    expect(shaded).not.toContain('--color-color-3-');
     expect(shaded.match(/--color-brand-\d+:/g)).toHaveLength(10);
   });
   it('parseColor is used for every exported hex', () => {

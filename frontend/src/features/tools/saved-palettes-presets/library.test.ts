@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  exportCss, exportJson, exportTailwind, findDuplicate, normalizeColor, parseImport, planMerge, uniqueName, validateDraft,
+  dedupeImportDrafts, exportCss, exportJson, exportTailwind, findDuplicate, normalizeColor, parseImport, planMerge, uniqueName, validateDraft,
   type LibItem,
 } from './library';
 
@@ -79,5 +79,14 @@ describe('export and naming', () => {
     expect(uniqueName('Brand', ['brand', 'Brand (2)'])).toBe('Brand (3)');
     expect(findDuplicate(items, { kind: 'palette', data: { colors: ['#2446f0', '#ffffff'] } })).toBeDefined();
     expect(findDuplicate(items, { kind: 'palette', data: { colors: ['#2446f0', '#000000'] } })).toBeUndefined();
+  });
+  it('dedupes imported drafts against existing items and within the same batch', () => {
+    const res = dedupeImportDrafts(items, [
+      { kind: 'palette', name: 'Dup Existing', tags: [], data: { colors: ['#2446f0', '#ffffff'] } },
+      { kind: 'palette', name: 'New One', tags: [], data: { colors: ['#111111', '#eeeeee'] } },
+      { kind: 'palette', name: 'Dup In File', tags: [], data: { colors: ['#111111', '#eeeeee'] } },
+    ]);
+    expect(res.unique.map((d) => d.name)).toEqual(['New One']);
+    expect(res.skipped).toBe(2);
   });
 });

@@ -141,6 +141,13 @@ function indentString(indent: FormatOptions['indent']): string {
   return indent === 'tab' ? '\t' : ' '.repeat(indent ?? 2);
 }
 
+function sanitizeXmlTag(raw: string): string {
+  let clean = raw.replace(/[^A-Za-z0-9_.-]/g, '_');
+  if (!clean) clean = '_item';
+  if (!/^[A-Za-z_]/.test(clean)) clean = `_${clean}`;
+  return clean;
+}
+
 /** Plain objects for XMLBuilder. Numbers become their text so big values are not rounded. */
 function toXmlShape(node: JNode): unknown {
   switch (node.t) {
@@ -151,7 +158,18 @@ function toXmlShape(node: JNode): unknown {
     case 'arr': return node.items.map(toXmlShape);
     case 'obj': {
       const o: Record<string, unknown> = {};
-      for (const [k, v] of node.entries) Object.defineProperty(o, k, { value: toXmlShape(v), enumerable: true, writable: true, configurable: true });
+      const used = new Set<string>();
+      for (const [k, v] of node.entries) {
+        const isControl = k.startsWith('@_') || k.startsWith('?') || k === '#text' || k === '#comment' || k === '#cdata';
+        let key = isControl ? k : sanitizeXmlTag(k);
+        if (!isControl) {
+          let n = 2;
+          const base = key;
+          while (used.has(key)) { key = `${base}_${n++}`; }
+          used.add(key);
+        }
+        Object.defineProperty(o, key, { value: toXmlShape(v), enumerable: true, writable: true, configurable: true });
+      }
       return o;
     }
   }

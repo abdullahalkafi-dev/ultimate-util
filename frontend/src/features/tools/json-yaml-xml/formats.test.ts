@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { XMLValidator } from 'fast-xml-parser';
 import { semanticDiff, textDiff } from './compare';
 import { convertText, detectFormat, formatText, parseAny } from './formats';
 import { parseJson } from './jsonParse';
@@ -136,5 +137,14 @@ describe('diff', () => {
     expect(c).toContainEqual({ path: '$.y[2]', kind: 'added', after: '4' });
     expect(c).toContainEqual({ path: '$.w', kind: 'added', after: 'true' });
     expect(c.find((x) => x.path === '$.x')).toBeUndefined();
+  });
+
+  it('sanitizes invalid XML tag names like @id and leading digits when converting JSON to XML', () => {
+    const res = convertText('{"@id":"42","123":"num"}', 'json', 'xml');
+    expect(res.ok).toBe(true);
+    expect(res.output).not.toContain('<@id>');
+    expect(res.output).toContain('<_id>42</_id>');
+    expect(res.output).toContain('<_123>num</_123>');
+    expect(XMLValidator.validate(res.output!)).toBe(true);
   });
 });

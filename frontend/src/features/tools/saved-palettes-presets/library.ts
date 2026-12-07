@@ -165,6 +165,26 @@ export function contentKey(item: Pick<LibItem, 'kind' | 'data'>): string {
 export const findDuplicate = (items: LibItem[], draft: Pick<LibItem, 'kind' | 'data'>): LibItem | undefined =>
   items.find((i) => i.kind === draft.kind && contentKey(i) === contentKey(draft));
 
+/** Filters out drafts that duplicate existing items or earlier drafts within the same import batch. */
+export function dedupeImportDrafts(
+  existing: Pick<LibItem, 'kind' | 'data'>[],
+  drafts: LibDraft[],
+): { unique: LibDraft[]; skipped: number } {
+  const seen = new Set(existing.map((i) => `${i.kind}|${contentKey(i)}`));
+  const unique: LibDraft[] = [];
+  let skipped = 0;
+  for (const d of drafts) {
+    const key = `${d.kind}|${contentKey(d)}`;
+    if (seen.has(key)) {
+      skipped++;
+      continue;
+    }
+    seen.add(key);
+    unique.push(d);
+  }
+  return { unique, skipped };
+}
+
 /** "Name", "Name (2)", "Name (3)" ... keeping within the name limit. */
 export function uniqueName(name: string, existing: string[]): string {
   const base = clampName(name) || 'Untitled';
@@ -191,7 +211,7 @@ export interface MergePlan {
  * Keep both, newest wins on same kind+name, identical content is deduped,
  * and never exceeds the account cap.
  */
-export function planMerge(local: LibItem[], remote: LibItem[], cap = ACCOUNT_CAP): MergePlan {
+export function planMerge(local: LibItem[], remote: LibItem[], cap = Number.POSITIVE_INFINITY): MergePlan {
   const plan: MergePlan = { create: [], update: [], skipped: 0, overflow: 0 };
   let room = cap - remote.length;
   const touched = new Set<string>();

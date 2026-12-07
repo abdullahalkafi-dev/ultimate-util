@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Banner, ConfirmDialog, CopyButton, Dialog, EmptyState, ErrorBanner, Field, SegmentedControl, SliderField, Tabs, useToast } from '@/components/ui';
 import { downloadText } from '@/lib/files';
 import {
-  KINDS, SHAPES, describeItem, exportCss, exportJson, exportTailwind, findDuplicate, gradientCss, kelvinToHex,
+  KINDS, SHAPES, dedupeImportDrafts, describeItem, exportCss, exportJson, exportTailwind, findDuplicate, gradientCss, kelvinToHex,
   normalizeColor, parseImport, searchItems, softboxBackground, uniqueName, validateDraft,
   type LibDraft, type LibItem, type LibKind,
 } from './library';
@@ -192,15 +192,23 @@ export default function SavedPalettesPresets() {
     if (!file) return;
     if (file.size > 2_000_000) return setImportMsg(['File is larger than 2 MB.']);
     const { drafts, errors } = parseImport(await file.text());
+    const { unique, skipped } = dedupeImportDrafts(lib.items, drafts);
     const msgs = errors.map((e) => `${e.name}: ${e.reason}`);
+    if (skipped > 0) msgs.push(`${skipped} duplicate item${skipped === 1 ? '' : 's'} skipped.`);
+    const usedNames = lib.items.map((i) => i.name);
     let added = 0;
-    for (const d of drafts) {
-      const err = await lib.add({ ...d, name: uniqueName(d.name, lib.items.map((i) => i.name)) });
+    for (const d of unique) {
+      const name = uniqueName(d.name, usedNames);
+      usedNames.push(name);
+      const err = await lib.add({ ...d, name });
       if (err) { msgs.push(err); break; }
       added++;
     }
     setImportMsg(msgs);
-    toast(`Imported ${added} item${added === 1 ? '' : 's'}`, added ? 'success' : 'info');
+    const summary = skipped > 0
+      ? `Imported ${added} item${added === 1 ? '' : 's'} (${skipped} duplicate${skipped === 1 ? '' : 's'} skipped)`
+      : `Imported ${added} item${added === 1 ? '' : 's'}`;
+    toast(summary, added ? 'success' : 'info');
   };
 
   const runMerge = async () => {
@@ -215,20 +223,14 @@ export default function SavedPalettesPresets() {
   return (
     <div className="stack" style={{ gap: 16 }}>
       {mounted && !lib.isAuthed && !lib.sessionLoading && (
-        <Banner kind="info">Saved on this device only (up to 50 items). Sign in to sync across devices. Clearing site data removes guest items.</Banner>
+        <Banner kind="info">Saved on this device only. Sign in to sync across devices. Clearing site data removes guest items.</Banner>
       )}
       {lib.expired && <Banner kind="warn">Your session expired. Sign in again to sync. Local edits continue.</Banner>}
       {lib.error && <ErrorBanner onRetry={() => void lib.retry()}>{lib.error}</ErrorBanner>}
       {mergeResult && (
         <Banner kind={mergeResult.failed ? 'warn' : 'ok'} onDismiss={() => setMergeResult(null)}>
           Merge finished: {mergeResult.created} added, {mergeResult.updated} updated, {mergeResult.skipped} skipped (duplicates or older).
-          {mergeResult.overflow > 0 && ` ${mergeResult.overflow} did not fit under the 100 item limit and stay on this device.`}
           {mergeResult.failed > 0 && ` ${mergeResult.failed} failed; they stay on this device. Reload to retry.`}
-        </Banner>
-      )}
-      {lib.items.length >= lib.cap * 0.8 && (
-        <Banner kind={lib.items.length >= lib.cap ? 'error' : 'warn'}>
-          {lib.items.length} of {lib.cap} items used.{lib.items.length >= lib.cap ? ' The library is full: delete or export items to add more.' : ''}
         </Banner>
       )}
       {deleted && (

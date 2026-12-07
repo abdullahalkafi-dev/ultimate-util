@@ -66,9 +66,12 @@ export function exportPalette(colors: NamedColor[], format: ExportFormat, option
     case 'scss':
       return items.map((c) => `$${c.name}: ${c.hex};`).join('\n') + '\n';
     case 'tailwind4': {
-      const lines = items.flatMap((c) =>
-        options.shades ? scale(c.hex).map((s) => `  --color-${c.name}-${s.step}: ${s.hex};`) : [`  --color-${c.name}: ${c.hex};`],
-      );
+      const lines = items.flatMap((c) => {
+        const varBase = c.name.startsWith('color-') ? `--${c.name}` : `--color-${c.name}`;
+        return options.shades
+          ? scale(c.hex).map((s) => `  ${varBase}-${s.step}: ${s.hex};`)
+          : [`  ${varBase}: ${c.hex};`];
+      });
       return `@theme {\n${lines.join('\n')}\n}\n`;
     }
     case 'tailwind3': {
