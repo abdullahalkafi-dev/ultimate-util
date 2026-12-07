@@ -26,3 +26,4 @@
 - Removed per-account item-count quotas across backend routes (`snippets`, `totp`, `notes`, `palettes`, `habits`, `clipboard`) and matching frontend guards while preserving safe single-document byte limits (10 MB clipboard file, 50 KB note, 100 KB snippet).
 - Fixed the 3 remaining Audit-2 tool bugs with unit tests: JSON->XML tag sanitization (`@id`, leading digits), Tailwind v4 palette `--color-` prefix deduplication, and Saved Palettes import deduplication.
 - Closed all items in `docs/features/_shared/open-questions.md`, updated `docs/features/README.md` statuses to `shipped`, recorded owner deployment/auth decisions in `docs/02-decisions.md`, and added `docs/deploy-vps.md` for `ultimate-util.joura.info`.
+- Updated `/privacy` and `/terms` copy for production, hardened `docker-compose.yml` (loopback port defaults + `restart: unless-stopped`), and deployed live on `https://ultimate-util.joura.info`.

@@ -1,9 +1,10 @@
 services:
   mongo:
     image: mongo:7
+    restart: unless-stopped
     command: ["--replSet", "rs0", "--bind_ip_all"]
     ports:
-      - "27017:27017"
+      - "${MONGO_HOST_PORT:-127.0.0.1:27017}:27017"
     volumes:
       - mongo-data:/data/db
     healthcheck:
@@ -31,6 +32,7 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+    restart: unless-stopped
     depends_on:
       mongo:
         condition: service_healthy
@@ -40,7 +42,7 @@ services:
       MONGO_URI: ${ATLAS_URI:-mongodb://mongo:27017/ultimate-util?replicaSet=rs0}
       NODE_ENV: ${NODE_ENV:-development}
     ports:
-      - "${BACKEND_HOST_PORT:-4000}:4000"
+      - "${BACKEND_HOST_PORT:-127.0.0.1:4000}:4000"
 
   frontend:
     build:
@@ -48,12 +50,13 @@ services:
       dockerfile: frontend/Dockerfile
       args:
         BACKEND_URL: http://backend:4000
+    restart: unless-stopped
     depends_on:
       - backend
     environment:
       BACKEND_URL: http://backend:4000
     ports:
-      - "${FRONTEND_PORT:-3000}:3000"
+      - "${FRONTEND_PORT:-127.0.0.1:3000}:3000"
 
 volumes:
   mongo-data:
