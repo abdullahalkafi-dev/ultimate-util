@@ -13,8 +13,8 @@ export const mediaTools: ToolMeta[] = [
   },
   {
     id: 'F-008', slug: 'image-editor', name: 'Image Editor', category: 'media', tier: 'client',
-    icon: 'edit', status: 'live', keywords: ['image', 'edit', 'crop', 'rotate', 'filter', 'layers', 'annotate', 'blur'],
-    description: 'Crop, filters, layers, curves, annotations and blur.',
+    icon: 'edit', status: 'live', keywords: ['image', 'edit', 'crop', 'rotate', 'filter', 'layers', 'annotate', 'blur', 'meme', 'gif', 'caption'],
+    description: 'Crop, meme captions, color themes, layers, annotate and photo GIFs.',
   },
   {
     id: 'F-009', slug: 'background-remover', name: 'Background Remover', category: 'media', tier: 'client',
@@ -28,8 +28,8 @@ export const mediaTools: ToolMeta[] = [
     optInNetwork: ['Map tiles (Show on map)'],
   },
   {
-    id: 'F-011', slug: 'video-gif-maker', name: 'Video Trimmer & GIF Maker', category: 'media', tier: 'client',
-    icon: 'video', status: 'live', keywords: ['video', 'gif', 'trim', 'audio', 'mp4', 'ffmpeg', 'convert'],
-    description: 'Trim clips, strip audio, turn MP4 into GIF.',
+    id: 'F-011', slug: 'video-gif-maker', name: 'Video Editor, Trimmer & GIF Maker', category: 'media', tier: 'client',
+    icon: 'video', status: 'live', keywords: ['video', 'editor', 'gif', 'trim', 'cut', 'crop', 'color', 'gpu', 'audio', 'mp4', 'ffmpeg', 'convert', 'meme'],
+    description: 'Cut clips, crop, color themes, GPU/CPU export and GIFs.',
   },
 ];
